@@ -1975,11 +1975,24 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void shuffleAndPlay(ArrayList<Song> songs) {
         if (songs == null || songs.size() == 0) return;
-        ArrayList<Song> shuffledSongs = new ArrayList<Song>(songs);
-        Collections.shuffle(shuffledSongs, random);
         shuffle = true;
-        startTrack(shuffledSongs, 0, detailLevel > 0);
+        startTrack(new ArrayList<Song>(songs), random.nextInt(songs.size()), detailLevel > 0);
         Toast.makeText(this, "מצב ערבוב הופעל", Toast.LENGTH_SHORT).show();
+    }
+
+    private void setShuffleMode(boolean enabled) {
+        if (shuffle == enabled) return;
+        shuffle = enabled;
+        if (enabled && queue.size() > 1 && queueIndex >= 0 && queueIndex < queue.size() - 1) {
+            ArrayList<Song> upcoming = new ArrayList<Song>();
+            for (int i = queueIndex + 1; i < queue.size(); i++) upcoming.add(queue.get(i));
+            Collections.shuffle(upcoming, random);
+            while (queue.size() > queueIndex + 1) queue.remove(queue.size() - 1);
+            queue.addAll(upcoming);
+            cancelPreloadedPlayer();
+            if (playerPrepared) prepareNextPlayer();
+        }
+        updatePlayerButtons();
     }
 
     private void playAfterCurrent(Song song) {
@@ -2425,8 +2438,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         shuffleIndicator.setContentDescription(shuffle ? "מצב ערבוב פעיל" : "הפעלת מצב ערבוב");
         shuffleIndicator.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
-                shuffle = !shuffle;
-                updatePlayerButtons();
+                setShuffleMode(!shuffle);
             }
         });
         LinearLayout.LayoutParams shuffleParams = new LinearLayout.LayoutParams(dp(30), dp(42));
@@ -3490,9 +3502,18 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         forcedNextSongId = -1L;
         crossfadeEnabledForQueue = enableCrossfade;
         queue.clear();
-        queue.addAll(songs);
+        if (shuffle && songs.size() > 1) {
+            ArrayList<Song> upcoming = new ArrayList<Song>(songs);
+            Song firstSong = upcoming.remove(index);
+            Collections.shuffle(upcoming, random);
+            queue.add(firstSong);
+            queue.addAll(upcoming);
+            queueIndex = 0;
+        } else {
+            queue.addAll(songs);
+            queueIndex = index;
+        }
         failedTrackIds.clear();
-        queueIndex = index;
         startCurrentTrack();
     }
 
@@ -3589,14 +3610,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             }
         }
 
-        if (shuffle && queue.size() > 1) {
-            for (int i = 0; i < queue.size(); i++) if (i != queueIndex) candidates.add(i);
-            Collections.shuffle(candidates, random);
-        } else {
-            for (int i = Math.max(0, queueIndex + 1); i < queue.size(); i++) candidates.add(i);
-            if (repeatMode == 1 || manual) {
-                for (int i = 0; i < Math.max(0, queueIndex); i++) candidates.add(i);
-            }
+        // Shuffle is applied to the queue once, not re-rolled on every skip.
+        // This prevents tracks from repeating before the rest of the queue is played.
+        for (int i = Math.max(0, queueIndex + 1); i < queue.size(); i++) candidates.add(i);
+        if (repeatMode == 1 || manual) {
+            for (int i = 0; i < Math.max(0, queueIndex); i++) candidates.add(i);
         }
         if (forcedIndex >= 0) {
             candidates.remove((Integer) forcedIndex);
@@ -3961,14 +3979,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 if (queue.get(i).id == forcedNextSongId) { forcedIndex = i; break; }
             }
         }
-        if (shuffle) {
-            for (int i = 0; i < queue.size(); i++) if (i != queueIndex) candidates.add(i);
-            Collections.shuffle(candidates, random);
-        } else {
-            for (int i = queueIndex + 1; i < queue.size(); i++) candidates.add(i);
-            if (repeatMode == 1) {
-                for (int i = 0; i < queueIndex; i++) candidates.add(i);
-            }
+        for (int i = queueIndex + 1; i < queue.size(); i++) candidates.add(i);
+        if (repeatMode == 1) {
+            for (int i = 0; i < queueIndex; i++) candidates.add(i);
         }
         if (forcedIndex >= 0) {
             candidates.remove((Integer) forcedIndex);
