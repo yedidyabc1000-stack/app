@@ -86,6 +86,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONException;
@@ -144,6 +148,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int moodTagScanToken = 0;
     private final Handler handler = new Handler();
     private final Random random = new Random();
+    // Artwork decoding can be memory-heavy; serialize it so rapid skips cannot
+    // create many concurrent full-resolution bitmap decoders on Android 4.4.
+    private final ThreadPoolExecutor artworkExecutor = new ThreadPoolExecutor(1, 1,
+            0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<Runnable>());
+    private Future<?> pendingArtworkTask;
+    private volatile int artworkRequestToken = 0;
+    private int playbackGeneration = 0;
     private final HashMap<Integer, ArrayList<Entry>> browserEntriesCache = new HashMap<Integer, ArrayList<Entry>>();
     private final android.util.LruCache<Long, Bitmap> artworkCache = new android.util.LruCache<Long, Bitmap>(24 * 1024 * 1024) {
         @Override protected int sizeOf(Long key, Bitmap bitmap) { return bitmap == null ? 0 : bitmap.getByteCount(); }
@@ -251,6 +262,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private TransportButton nowPlayButton;
     private TextView shuffleButton;
     private TextView repeatButton;
+    private ShuffleIndicator shuffleIndicator;
     private boolean userSeeking = false;
     private int seekDirection = 0;
     private int heldSeekPosition = 0;
@@ -1368,8 +1380,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 Object selected = adapter.getItem(dataPosition);
                 if (!(selected instanceof Entry)) return false;
                 Entry entry = (Entry) selected;
-                if (entry.type != Entry.TYPE_SONG || entry.song == null) return false;
-                showSongActions(entry.song); return true;
+                if (entry.type == Entry.TYPE_SONG && entry.song != null) {
+                    showSongActions(entry.song);
+                    return true;
+                }
+                if (entry.type == Entry.TYPE_ARTIST || entry.type == Entry.TYPE_ALBUM
+                        || entry.type == Entry.TYPE_ARTIST_ALBUM || entry.type == Entry.TYPE_PLAYLIST) {
+                    showEntryShuffleActions(entry);
+                    return true;
+                }
+                return false;
             }
         });
 
@@ -1622,8 +1642,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             int count = getCount(song.id);
             if (count <= 0) continue;
             double weight = 1.0 + Math.log(1.0 + count);
-            String artistCredit = song.albumArtist == null || song.albumArtist.trim().length() == 0
-                    ? song.artist : song.albumArtist;
+            String artistCredit = artistCreditForSong(song);
             for (String artist : splitArtists(artistCredit)) {
                 addPreference(artistPreferences, artist.toLowerCase(Locale.US), weight);
             }
@@ -1649,8 +1668,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 int count = getCount(candidate.id);
                 double direct = count > 0 ? Math.log(1.0 + count) / maxDirect : 0.0;
                 double artistAffinity = 0.0;
-                String credit = candidate.albumArtist == null || candidate.albumArtist.trim().length() == 0
-                        ? candidate.artist : candidate.albumArtist;
+                String credit = artistCreditForSong(candidate);
                 for (String artist : splitArtists(credit)) {
                     artistAffinity = Math.max(artistAffinity, preferenceValue(artistPreferences,
                             artist.toLowerCase(Locale.US), maxArtist));
@@ -1869,43 +1887,96 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             showTrackList(entry.title, entry.songs == null
                     ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs));
         } else if (entry.type == Entry.TYPE_PLAYLIST) {
-            ArrayList<Song> selected = new ArrayList<Song>();
-            if (entry.playlistId >= CUSTOM_PLAYLIST_BASE) {
-                int customIndex = entry.playlistId - CUSTOM_PLAYLIST_BASE;
-                if (customIndex >= 0 && customIndex < customPlaylists.size()) selected.addAll(songsForPlaylist(customPlaylists.get(customIndex)));
-            } else if (entry.playlistId == 1) {
-                Map<Long, Integer> counts = getPlayCounts();
-                for (Song s : allSongs) {
-                    Integer count = counts.get(s.id);
-                    if (count != null && count.intValue() > 0) selected.add(s);
-                }
-                Collections.sort(selected, new Comparator<Song>() {
-                    @Override public int compare(Song a, Song b) {
-                        int ca = getCount(a.id), cb = getCount(b.id);
-                        if (ca != cb) return cb < ca ? -1 : 1;
-                        return STRING_SORT.compare(a.title, b.title);
-                    }
-                });
-            } else if (entry.playlistId == 2) {
-                selected.addAll(allSongs);
-            } else {
-                selected.addAll(allSongs);
-                Collections.sort(selected, new Comparator<Song>() {
-                    @Override public int compare(Song a, Song b) {
-                        if (a.dateAdded == b.dateAdded) return 0;
-                        return b.dateAdded < a.dateAdded ? -1 : 1;
-                    }
-                });
-            }
-            showTrackList(entry.title, selected);
+            showTrackList(entry.title, songsForPlaylistEntry(entry));
         }
     }
 
+    private ArrayList<Song> songsForPlaylistEntry(Entry entry) {
+        ArrayList<Song> selected = new ArrayList<Song>();
+        if (entry == null || entry.type != Entry.TYPE_PLAYLIST) return selected;
+        if (entry.playlistId >= CUSTOM_PLAYLIST_BASE) {
+            int customIndex = entry.playlistId - CUSTOM_PLAYLIST_BASE;
+            if (customIndex >= 0 && customIndex < customPlaylists.size()) {
+                selected.addAll(songsForPlaylist(customPlaylists.get(customIndex)));
+            }
+        } else if (entry.playlistId == 1) {
+            Map<Long, Integer> counts = getPlayCounts();
+            for (Song song : allSongs) {
+                Integer count = counts.get(song.id);
+                if (count != null && count.intValue() > 0) selected.add(song);
+            }
+            Collections.sort(selected, new Comparator<Song>() {
+                @Override public int compare(Song a, Song b) {
+                    int ca = getCount(a.id), cb = getCount(b.id);
+                    if (ca != cb) return cb < ca ? -1 : 1;
+                    return STRING_SORT.compare(a.title, b.title);
+                }
+            });
+        } else if (entry.playlistId == 2) {
+            selected.addAll(allSongs);
+        } else if (entry.playlistId == 3) {
+            selected.addAll(allSongs);
+            Collections.sort(selected, new Comparator<Song>() {
+                @Override public int compare(Song a, Song b) {
+                    if (a.dateAdded == b.dateAdded) return 0;
+                    return b.dateAdded < a.dateAdded ? -1 : 1;
+                }
+            });
+        }
+        return selected;
+    }
+
     private void showSongActions(final Song song) {
-        final String[] actions = new String[]{"נגן אחרי השיר הנוכחי", "הוסף לרשימת השמעה"};
+        final String[] actions = new String[]{"נגן אחרי השיר הנוכחי", "הוסף לרשימת השמעה", "ערבב והשמע את הרשימה"};
         new AlertDialog.Builder(this).setTitle(song.title).setItems(actions, new DialogInterface.OnClickListener() {
-            @Override public void onClick(DialogInterface dialog, int which) { if (which == 0) playAfterCurrent(song); else showAddSongToPlaylist(song); }
+            @Override public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) playAfterCurrent(song);
+                else if (which == 1) showAddSongToPlaylist(song);
+                else shuffleAndPlay(getVisibleSongEntries());
+            }
         }).show();
+    }
+
+    private void showEntryShuffleActions(final Entry entry) {
+        final ArrayList<Song> songs = songsForEntry(entry);
+        if (songs.size() == 0) {
+            Toast.makeText(this, "לא נמצאו שירים לערבוב", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(entry.title)
+                .setItems(new String[]{"ערבב והשמע"}, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        shuffleAndPlay(songs);
+                    }
+                }).show();
+    }
+
+    private ArrayList<Song> getVisibleSongEntries() {
+        ArrayList<Song> result = new ArrayList<Song>();
+        ArrayList<Entry> source = adapter == null ? visibleEntries : adapter.entries;
+        for (Entry entry : source) {
+            if (entry != null && entry.type == Entry.TYPE_SONG && entry.song != null) result.add(entry.song);
+        }
+        return result;
+    }
+
+    private ArrayList<Song> songsForEntry(Entry entry) {
+        if (entry == null) return new ArrayList<Song>();
+        if (entry.type == Entry.TYPE_ARTIST || entry.type == Entry.TYPE_ALBUM
+                || entry.type == Entry.TYPE_ARTIST_ALBUM) {
+            return entry.songs == null ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs);
+        }
+        if (entry.type == Entry.TYPE_PLAYLIST) return songsForPlaylistEntry(entry);
+        return new ArrayList<Song>();
+    }
+
+    private void shuffleAndPlay(ArrayList<Song> songs) {
+        if (songs == null || songs.size() == 0) return;
+        ArrayList<Song> shuffledSongs = new ArrayList<Song>(songs);
+        Collections.shuffle(shuffledSongs, random);
+        shuffle = true;
+        startTrack(shuffledSongs, 0, detailLevel > 0);
+        Toast.makeText(this, "מצב ערבוב הופעל", Toast.LENGTH_SHORT).show();
     }
 
     private void playAfterCurrent(Song song) {
@@ -2139,9 +2210,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private Map<String, ArrayList<Song>> artistIndex(List<Song> sourceSongs) {
         Map<String, ArrayList<Song>> result = new LinkedHashMap<String, ArrayList<Song>>();
         for (Song song : sourceSongs) {
-            String artistCredit = song.albumArtist == null || song.albumArtist.trim().length() == 0
-                    || "<unknown>".equalsIgnoreCase(song.albumArtist.trim())
-                    ? "אמן לא ידוע" : song.albumArtist.trim();
+            String artistCredit = artistCreditForSong(song);
             String[] names = splitArtists(artistCredit);
             for (String name : names) {
                 if (name.length() == 0) continue;
@@ -2151,6 +2220,19 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             }
         }
         return result;
+    }
+
+    private String artistCreditForSong(Song song) {
+        if (song == null) return "אמן לא ידוע";
+        String albumArtist = song.albumArtist == null ? "" : song.albumArtist.trim();
+        if (albumArtist.length() > 0 && !"<unknown>".equalsIgnoreCase(albumArtist)) {
+            return albumArtist;
+        }
+        String trackArtist = song.artist == null ? "" : song.artist.trim();
+        if (trackArtist.length() > 0 && !"<unknown>".equalsIgnoreCase(trackArtist)) {
+            return trackArtist;
+        }
+        return "אמן לא ידוע";
     }
 
     /** Splits only a standalone X separator, so letters inside normal artist names stay intact. */
@@ -2183,10 +2265,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private String artistLabel(List<Song> songs) {
         if (songs == null || songs.size() == 0) return "";
-        String albumArtist = songs.get(0).albumArtist;
-        if (albumArtist == null || albumArtist.trim().length() == 0
-                || "<unknown>".equalsIgnoreCase(albumArtist.trim())) return "אמן לא ידוע";
-        String[] albumCredits = splitArtists(albumArtist.trim());
+        String albumArtist = artistCreditForSong(songs.get(0));
+        String[] albumCredits = splitArtists(albumArtist);
         return albumCredits.length == 0 ? "אמן לא ידוע" : albumCredits[0];
     }
 
@@ -2230,6 +2310,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         showingNowPlaying = true;
         shuffleButton = null;
         repeatButton = null;
+        shuffleIndicator = null;
         nowPlayingRoot = new LinearLayout(this);
         nowPlayingRoot.setOrientation(LinearLayout.VERTICAL);
         nowPlayingRoot.setBackgroundColor(COLOR_BG);
@@ -2305,6 +2386,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER);
         controls.setOrientation(LinearLayout.HORIZONTAL);
+        if (Build.VERSION.SDK_INT >= 17) controls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         controls.setPadding(0, 0, 0, 0);
         TransportButton previous = new TransportButton(this, TransportButton.TYPE_PREVIOUS);
         previous.setContentDescription("השיר הקודם; לחיצה ארוכה: הרצה אחורה");
@@ -2332,8 +2414,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             @Override public void run() { playNext(true); }
         });
         LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(dp(42), dp(42));
-        nextParams.leftMargin = dp(34);
+        nextParams.leftMargin = dp(24);
         controls.addView(next, nextParams);
+
+        shuffleIndicator = new ShuffleIndicator(this);
+        shuffleIndicator.setShuffleEnabled(shuffle);
+        shuffleIndicator.setContentDescription(shuffle ? "מצב ערבוב פעיל" : "הפעלת מצב ערבוב");
+        shuffleIndicator.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                shuffle = !shuffle;
+                updatePlayerButtons();
+            }
+        });
+        LinearLayout.LayoutParams shuffleParams = new LinearLayout.LayoutParams(dp(30), dp(42));
+        shuffleParams.leftMargin = dp(8);
+        controls.addView(shuffleIndicator, shuffleParams);
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
 
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -2363,30 +2458,41 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void loadArtworkAsync(final Song song, final ImageView target) {
-        if (song == null || target == null) return;
+        if (song == null || target == null || artworkExecutor.isShutdown()) return;
         final long songId = song.id;
-        Thread worker = new Thread(new Runnable() {
-            @Override public void run() {
-                final Bitmap bitmap = loadArtwork(song);
-                if (bitmap == null) return;
-                final Bitmap blurredBackground = createBlurredDarkArtwork(bitmap);
-                handler.post(new Runnable() {
-                    @Override public void run() {
-                        if (isFinishing() || currentSong == null || currentSong.id != songId
-                                || nowArt != target) {
-                            // The bitmap may still be held by the LRU cache; do not recycle it here.
-                            return;
-                        }
-                        target.setImageBitmap(bitmap);
-                        fitArtworkViewToBitmap(target, bitmap);
-                        applyNowPlayingBackground(blurredBackground, target);
-                        updateRemoteMetadata(bitmap);
+        final int requestToken = ++artworkRequestToken;
+        if (pendingArtworkTask != null) pendingArtworkTask.cancel(true);
+        // Remove canceled queued jobs so a rapid series of skips cannot build up a backlog.
+        artworkExecutor.purge();
+        try {
+            pendingArtworkTask = artworkExecutor.submit(new Runnable() {
+                @Override public void run() {
+                    final Bitmap bitmap = loadArtwork(song);
+                    if (bitmap == null || Thread.currentThread().isInterrupted()
+                            || requestToken != artworkRequestToken) return;
+                    final Bitmap blurredBackground = createBlurredDarkArtwork(bitmap);
+                    if (Thread.currentThread().isInterrupted() || requestToken != artworkRequestToken) {
+                        if (blurredBackground != null && !blurredBackground.isRecycled()) blurredBackground.recycle();
+                        return;
                     }
-                });
-            }
-        }, "nagan-artwork");
-        worker.setPriority(Thread.MIN_PRIORITY);
-        worker.start();
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || requestToken != artworkRequestToken
+                                    || currentSong == null || currentSong.id != songId || nowArt != target) {
+                                if (blurredBackground != null && !blurredBackground.isRecycled()) blurredBackground.recycle();
+                                return;
+                            }
+                            target.setImageBitmap(bitmap);
+                            fitArtworkViewToBitmap(target, bitmap);
+                            applyNowPlayingBackground(blurredBackground, target);
+                            updateRemoteMetadata(bitmap);
+                        }
+                    });
+                }
+            });
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not queue artwork request", error);
+        }
     }
 
     private void fitArtworkViewToBitmap(final ImageView target, final Bitmap bitmap) {
@@ -2908,6 +3014,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         updateRemotePlaybackState();
         if (miniPlay != null) miniPlay.setImageResource(playing ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
         if (shuffleButton != null) shuffleButton.setTextColor(shuffle ? COLOR_ACCENT : COLOR_SUB);
+        if (shuffleIndicator != null) {
+            shuffleIndicator.setShuffleEnabled(shuffle);
+            shuffleIndicator.setContentDescription(shuffle ? "מצב ערבוב פעיל" : "הפעלת מצב ערבוב");
+        }
         if (repeatButton != null) {
             repeatButton.setText(repeatMode == 2 ? "1↻" : "↻");
             repeatButton.setTextColor(repeatMode == 0 ? COLOR_SUB : COLOR_ACCENT);
@@ -3528,7 +3638,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 old.setOnCompletionListener(null);
                 old.setOnErrorListener(null);
             } catch (Exception ignored) { }
-            try { old.reset(); } catch (Exception ignored) { }
             try { old.release(); } catch (Exception ignored) { }
         }
     }
@@ -3564,6 +3673,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void promotePreloadedPlayer(boolean alreadyStarted) {
         if (nextPlayer == null || !nextPlayerPrepared || nextSong == null || nextQueueIndex < 0) return;
+        playbackGeneration++;
         handler.removeCallbacks(crossfadeRunnable);
         MediaPlayer old = player;
         MediaPlayer promoted = nextPlayer;
@@ -3606,7 +3716,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 old.setOnCompletionListener(null);
                 old.setOnErrorListener(null);
             } catch (Exception ignored) { }
-            try { old.reset(); } catch (Exception ignored) { }
             try { old.release(); } catch (Exception ignored) { }
         }
         resetListenTracker();
@@ -3705,7 +3814,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 failed.setOnCompletionListener(null);
                 failed.setOnErrorListener(null);
             } catch (Exception ignored) { }
-            try { failed.reset(); } catch (Exception ignored) { }
             try { failed.release(); } catch (Exception ignored) { }
         }
 
@@ -3866,12 +3974,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
 
         queueIndex = nextIndex;
+        final int expectedGeneration = playbackGeneration;
         Toast.makeText(this, "לא ניתן לנגן את " + (failed == null ? "השיר" : failed.title)
                 + " — מדלג לשיר הבא", Toast.LENGTH_SHORT).show();
         final int expectedIndex = nextIndex;
         handler.postDelayed(new Runnable() {
             @Override public void run() {
-                if (isFinishing() || player != null || queueIndex != expectedIndex) return;
+                if (isFinishing() || player != null || queueIndex != expectedIndex
+                        || playbackGeneration != expectedGeneration) return;
                 startCurrentTrack();
             }
         }, 120L);
@@ -3927,6 +4037,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void releasePlayer() {
+        playbackGeneration++;
         cancelPreloadedPlayer();
         playerPrepared = false;
         currentTrackListenMs = 0L;
@@ -3944,7 +4055,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 old.setOnCompletionListener(null);
                 old.setOnErrorListener(null);
             } catch (Exception ignored) { }
-            try { old.reset(); } catch (Exception ignored) { }
             try { old.release(); } catch (Exception ignored) { }
         }
     }
@@ -4033,6 +4143,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         seekDirection = 0; handler.removeCallbacks(heldSeekRunnable);
         unregisterMediaObserver(); handler.removeCallbacks(scanChangedMedia);
         handler.removeCallbacks(progressRunnable);
+        artworkRequestToken++;
+        if (pendingArtworkTask != null) pendingArtworkTask.cancel(true);
+        artworkExecutor.shutdownNow();
         releasePlayer();
         abandonPlaybackAudioFocus();
         unregisterMediaControls();
@@ -4328,6 +4441,62 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 canvas.drawRoundRect(new RectF(cx - unit * 0.47f, cy - halfHeight,
                         cx - unit * 0.34f, cy + halfHeight), dp(1.2f), dp(1.2f), iconPaint);
             }
+        }
+    }
+
+    /** Small crossed-arrow shuffle toggle drawn to match the transport controls. */
+    private class ShuffleIndicator extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean enabled = false;
+
+        ShuffleIndicator(Activity context) {
+            super(context);
+            setFocusable(true);
+            setClickable(true);
+        }
+
+        void setShuffleEnabled(boolean value) {
+            if (enabled != value) {
+                enabled = value;
+                invalidate();
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float left = dp(4), right = w - dp(4);
+            float top = h * 0.30f, bottom = h * 0.70f;
+            float centerX = w * 0.52f;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.8f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setColor(enabled ? COLOR_ACCENT : COLOR_SUB);
+
+            Path upper = new Path();
+            upper.moveTo(left, top);
+            upper.cubicTo(w * 0.38f, top, w * 0.58f, bottom, right - dp(3), bottom);
+            canvas.drawPath(upper, paint);
+            Path lower = new Path();
+            lower.moveTo(left, bottom);
+            lower.cubicTo(w * 0.38f, bottom, w * 0.58f, top, right - dp(3), top);
+            canvas.drawPath(lower, paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            Path arrowTop = new Path();
+            arrowTop.moveTo(right - dp(7), top - dp(4));
+            arrowTop.lineTo(right, top);
+            arrowTop.lineTo(right - dp(7), top + dp(4));
+            arrowTop.close();
+            canvas.drawPath(arrowTop, paint);
+            Path arrowBottom = new Path();
+            arrowBottom.moveTo(right - dp(7), bottom - dp(4));
+            arrowBottom.lineTo(right, bottom);
+            arrowBottom.lineTo(right - dp(7), bottom + dp(4));
+            arrowBottom.close();
+            canvas.drawPath(arrowBottom, paint);
         }
     }
 
