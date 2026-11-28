@@ -202,6 +202,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private Song nextSong;
     private int nextQueueIndex = -1;
     private boolean nextPlayerPrepared = false;
+    private boolean nextTrackUsesUri = true;
     private boolean crossfadeEnabledForQueue = false;
     private boolean crossfadeActive = false;
     private long crossfadeDurationMs = CROSSFADE_MAX_MS;
@@ -312,19 +313,32 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private final Runnable progressRunnable = new Runnable() {
         @Override public void run() {
-            if (isPlaying() && playerPrepared) {
+            // Read from one stable player instance. Rapid track changes can replace
+            // the global player between UI ticks on older Android 4.4 devices.
+            final MediaPlayer tickPlayer = player;
+            if (tickPlayer != null && playerPrepared) {
                 int position = 0;
                 int duration = 0;
+                boolean valid = false;
                 try {
-                    position = player.getCurrentPosition();
-                    duration = player.getDuration();
-                } catch (IllegalStateException ignored) { }
-                updateListenTracker();
-                if (seekBar != null && !userSeeking) updateSeekBarTimeline(position, duration);
-                if (elapsedText != null) elapsedText.setText(formatTime(position));
-                if (durationText != null) durationText.setText(formatTime(duration));
-                beginCrossfadeIfNeeded(position, duration);
-                updateRemotePlaybackState();
+                    if (tickPlayer.isPlaying()) {
+                        position = tickPlayer.getCurrentPosition();
+                        duration = tickPlayer.getDuration();
+                        valid = true;
+                    }
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "Playback timeline tick failed", error);
+                }
+                if (tickPlayer == player && playerPrepared && valid) {
+                    updateListenTracker();
+                    if (seekBar != null && !userSeeking) updateSeekBarTimeline(position, duration);
+                    if (elapsedText != null) elapsedText.setText(formatTime(position));
+                    if (durationText != null) durationText.setText(formatTime(duration));
+                    beginCrossfadeIfNeeded(position, duration);
+                    updateRemotePlaybackState();
+                } else if (tickPlayer != player) {
+                    lastListenSampleRealtime = 0L;
+                }
             } else {
                 lastListenSampleRealtime = 0L;
             }
@@ -1265,7 +1279,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         listView = new ListView(this);
         listView.setCacheColorHint(0x00000000);
         listView.setBackgroundColor(COLOR_BG);
-        listView.setDivider(new android.graphics.drawable.ColorDrawable(0xffd8d8d8));
+        listView.setDivider(new android.graphics.drawable.ColorDrawable(
+                nightMode ? COLOR_BG : 0xffd8d8d8));
         listView.setDividerHeight(1);
         listView.setSelector(createRowSelector());
         listView.setFocusable(true);
@@ -2279,9 +2294,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
             }
         });
-        timeline.addView(elapsedText, new LinearLayout.LayoutParams(dp(40), dp(34)));
+        timeline.addView(elapsedText, new LinearLayout.LayoutParams(dp(52), dp(34)));
         timeline.addView(seekBar, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        timeline.addView(durationText, new LinearLayout.LayoutParams(dp(40), dp(34)));
+        timeline.addView(durationText, new LinearLayout.LayoutParams(dp(52), dp(34)));
         updateSeekBarTimeline(safePosition(), safeDuration());
         LinearLayout.LayoutParams timelineParams = new LinearLayout.LayoutParams(-1, dp(50));
         timelineParams.topMargin = dp(2);
@@ -3485,7 +3500,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             });
             preload.setOnCompletionListener(this);
             preload.setOnErrorListener(this);
-            setSongDataSource(preload, song);
+            nextTrackUsesUri = setSongDataSource(preload, song);
             preload.prepareAsync();
         } catch (Exception error) {
             Log.w(TAG, "Could not preload next track for crossfade", error);
@@ -3506,6 +3521,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         nextSong = null;
         nextQueueIndex = -1;
         nextPlayerPrepared = false;
+        nextTrackUsesUri = true;
         if (old != null) {
             try {
                 old.setOnPreparedListener(null);
@@ -3563,6 +3579,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         player = promoted;
         currentSong = promotedSong;
+        activeTrackUsesUri = nextTrackUsesUri;
+        playbackFallbackAttempted = false;
         queueIndex = promotedIndex;
         updateRemoteMetadata(null);
         if (forcedNextSongId == promotedSong.id) forcedNextSongId = -1L;
@@ -3726,6 +3744,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             skipFailedTrack("start", error);
             return;
         }
+        if (elapsedText != null) elapsedText.setText("0:00");
+        int duration = safeDuration();
+        if (durationText != null) durationText.setText(formatTime(duration));
+        if (seekBar != null) updateSeekBarTimeline(0, duration);
         updatePlayerButtons();
     }
 
