@@ -125,6 +125,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final int PLAYLIST_FAVORITES = 4;
     private static final int PLAYLIST_YOUR_STYLE = 5;
     private static final int MIN_HIGH_RATING = 4;
+    private static final int YOUR_STYLE_MIN_ARTIST_SCORE = 4;
+    private static final int YOUR_STYLE_MAX_SONGS = 35;
     private int COLOR_DARK = 0xff252525;
     private int COLOR_BAR = 0xff383838;
     private int COLOR_ACCENT = 0xff00b9cc;
@@ -1903,7 +1905,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_FAVORITES) {
                 Toast.makeText(this, "עדיין אין שירים בדירוג 4 כוכבים ומעלה", Toast.LENGTH_LONG).show();
             } else if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_YOUR_STYLE) {
-                Toast.makeText(this, "דרג כמה שירים ב-4 או 5 כוכבים כדי לבנות את הסגנון שלך", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "כדי לבנות את הסגנון שלך, דרג לאמן שני שירים ב-5 כוכבים או ארבעה שירים ב-4 כוכבים", Toast.LENGTH_LONG).show();
             } else {
                 showTrackList(entry.title, playlistSongs);
             }
@@ -1979,30 +1981,115 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
      * Artist and folder names are intentionally not used as fallbacks.
      */
     private ArrayList<Song> buildYourStyleSongs(boolean randomize) {
-        HashSet<String> preferredArtists = new HashSet<String>();
+        // A 5-star track contributes two points and a 4-star track one point.
+        // Thus two 5-star tracks or four 4-star tracks qualify an artist.
+        HashMap<String, Integer> artistScores = new HashMap<String, Integer>();
         for (Song song : allSongs) {
-            if (getSongRating(song.id) < MIN_HIGH_RATING) continue;
+            int rating = getSongRating(song.id);
+            if (rating < MIN_HIGH_RATING) continue;
+            int points = rating == 5 ? 2 : 1;
             for (String artist : splitArtists(artistCreditForSong(song))) {
-                String normalized = artist.trim().toLowerCase(Locale.US);
-                if (normalized.length() > 0 && !"אמן לא ידוע".equals(normalized)) {
-                    preferredArtists.add(normalized);
-                }
+                String key = artist.trim().toLowerCase(Locale.US);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key)) continue;
+                Integer oldScore = artistScores.get(key);
+                artistScores.put(key, (oldScore == null ? 0 : oldScore.intValue()) + points);
             }
         }
 
-        ArrayList<Song> selected = new ArrayList<Song>();
-        if (preferredArtists.size() == 0) return selected;
-        for (Song song : allSongs) {
-            for (String artist : splitArtists(artistCreditForSong(song))) {
-                String normalized = artist.trim().toLowerCase(Locale.US);
-                if (preferredArtists.contains(normalized)) {
-                    selected.add(song);
-                    break;
-                }
+        // Collect each eligible artist's full library, but do not return the
+        // complete collection: each opening generates a new, capped mix.
+        LinkedHashMap<String, ArtistMixCandidate> candidatesByArtist =
+                new LinkedHashMap<String, ArtistMixCandidate>();
+        for (Map.Entry<String, Integer> scoreEntry : artistScores.entrySet()) {
+            if (scoreEntry.getValue().intValue() >= YOUR_STYLE_MIN_ARTIST_SCORE) {
+                ArtistMixCandidate candidate = new ArtistMixCandidate(
+                        scoreEntry.getKey(), scoreEntry.getValue().intValue());
+                candidatesByArtist.put(scoreEntry.getKey(), candidate);
             }
         }
-        if (randomize && selected.size() > 1) Collections.shuffle(selected, random);
+        if (candidatesByArtist.size() == 0) return new ArrayList<Song>();
+
+        for (Song song : allSongs) {
+            for (String artist : splitArtists(artistCreditForSong(song))) {
+                String key = artist.trim().toLowerCase(Locale.US);
+                ArtistMixCandidate candidate = candidatesByArtist.get(key);
+                if (candidate != null) candidate.songs.add(song);
+            }
+        }
+
+        ArrayList<ArtistMixCandidate> candidates =
+                new ArrayList<ArtistMixCandidate>(candidatesByArtist.values());
+        ArrayList<Song> selected = new ArrayList<Song>();
+
+        // Give every qualifying artist a chance to contribute one track first,
+        // so the mix does not become dominated by only one favourite artist.
+        ArrayList<ArtistMixCandidate> notYetRepresented =
+                new ArrayList<ArtistMixCandidate>(candidates);
+        while (notYetRepresented.size() > 0
+                && selected.size() < YOUR_STYLE_MAX_SONGS) {
+            removeEmptyArtistCandidates(notYetRepresented);
+            if (notYetRepresented.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(notYetRepresented);
+            notYetRepresented.remove(artist);
+            Song song = takeRandomArtistSong(artist, candidates);
+            if (song != null) selected.add(song);
+        }
+
+        // Fill the remaining slots with weighted random picks. Artists with
+        // more highly-rated tracks have a higher chance of contributing more.
+        while (selected.size() < YOUR_STYLE_MAX_SONGS) {
+            removeEmptyArtistCandidates(candidates);
+            if (candidates.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(candidates);
+            Song song = takeRandomArtistSong(artist, candidates);
+            if (song != null) selected.add(song);
+        }
+
+        if (!randomize && selected.size() > 1) {
+            Collections.sort(selected, new Comparator<Song>() {
+                @Override public int compare(Song a, Song b) {
+                    return STRING_SORT.compare(a.title, b.title);
+                }
+            });
+        }
         return selected;
+    }
+
+    private ArtistMixCandidate chooseWeightedArtist(List<ArtistMixCandidate> artists) {
+        long totalWeight = 0L;
+        for (ArtistMixCandidate artist : artists) {
+            if (artist != null && artist.songs.size() > 0) {
+                totalWeight += Math.max(1, artist.preferenceScore);
+            }
+        }
+        if (totalWeight <= 0L) return null;
+        double choice = random.nextDouble() * totalWeight;
+        for (ArtistMixCandidate artist : artists) {
+            if (artist == null || artist.songs.size() == 0) continue;
+            choice -= Math.max(1, artist.preferenceScore);
+            if (choice < 0.0) return artist;
+        }
+        return artists.get(artists.size() - 1);
+    }
+
+    private Song takeRandomArtistSong(ArtistMixCandidate artist,
+                                      ArrayList<ArtistMixCandidate> allArtists) {
+        if (artist == null || artist.songs.size() == 0) return null;
+        Song selected = artist.songs.remove(random.nextInt(artist.songs.size()));
+        // A compilation track can credit more than one Album Artist. Remove it
+        // from every pool after selection so it never appears twice in a mix.
+        for (ArtistMixCandidate other : allArtists) {
+            for (int i = other.songs.size() - 1; i >= 0; i--) {
+                if (other.songs.get(i).id == selected.id) other.songs.remove(i);
+            }
+        }
+        return selected;
+    }
+
+    private void removeEmptyArtistCandidates(ArrayList<ArtistMixCandidate> artists) {
+        for (int i = artists.size() - 1; i >= 0; i--) {
+            if (artists.get(i) == null || artists.get(i).songs.size() == 0) artists.remove(i);
+        }
     }
 
     private void showSongActions(final Song song) {
@@ -4548,6 +4635,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static class UserPlaylist {
         final String name; final ArrayList<Long> songIds = new ArrayList<Long>();
         UserPlaylist(String name) { this.name = name; }
+    }
+
+    private static class ArtistMixCandidate {
+        final String key;
+        final int preferenceScore;
+        final ArrayList<Song> songs = new ArrayList<Song>();
+        ArtistMixCandidate(String key, int preferenceScore) {
+            this.key = key;
+            this.preferenceScore = preferenceScore;
+        }
     }
 
     private static class Song {

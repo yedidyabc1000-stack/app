@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v268-${{ github.ref }}
+  group: nagan-android44-v269-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,13 +70,12 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.8
+          tag_name: v2.6.9
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.6.8
+          name: נגן Android 4.4 – v2.6.9
           body: |
-            גרסה 2.6.8 – דירוג שירים ושני פלייליסטים חכמים.
-            לחיצה ארוכה על שיר מאפשרת לתת לו דירוג של 1 עד 5 כוכבים או להסיר דירוג. הדירוג נשמר בין הפעלות ואינו מוצג במסך הנגן.
-            ״האהובים״ כולל שירים שקיבלו 4 או 5 כוכבים בסדר אקראי. ״הסגנון שלך״ כולל גם שירים נוספים של אמני Album Artist שלפחות שיר אחד שלהם קיבל 4 או 5 כוכבים.
+            גרסה 2.6.9 – שיפור האלגוריתם של ״הסגנון שלך״.
+            בכל כניסה נוצר מיקס אקראי חדש של עד 35 שירים. אמן נכנס למיקס לאחר שצבר 4 נקודות העדפה: שני שירים בדירוג 5 כוכבים או ארבעה שירים בדירוג 4 כוכבים (או שילוב שקול). אמנים עם יותר שירים מדורגים מקבלים משקל גבוה יותר, וכל אמן מתאים מקבל הזדמנות להופיע במיקס.
             
           files: |
             releases/NaganMusic44-Android44.apk
@@ -89,7 +88,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.6.8-debug-apk
+          name: nagan-android44-2.6.9-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14
