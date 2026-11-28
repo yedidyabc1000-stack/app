@@ -3469,6 +3469,18 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         throw new IOException("Song has no usable local path or MediaStore URI");
     }
 
+    private MediaPlayer createMediaPlayerSafely(String operation) {
+        try {
+            return new MediaPlayer();
+        } catch (OutOfMemoryError memoryError) {
+            Log.e(TAG, "Not enough memory to create MediaPlayer for " + operation, memoryError);
+            artworkCache.evictAll();
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Could not create MediaPlayer for " + operation, error);
+        }
+        return null;
+    }
+
     private void startTrack(ArrayList<Song> songs, int index) {
         startTrack(songs, index, false);
     }
@@ -3489,7 +3501,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         releasePlayer();
         currentSong = queue.get(queueIndex);
         updateRemoteMetadata(null);
-        final MediaPlayer newPlayer = new MediaPlayer();
+        final MediaPlayer newPlayer = createMediaPlayerSafely("track " + currentSong.id);
+        if (newPlayer == null) {
+            skipFailedTrack("MediaPlayer creation", null);
+            return;
+        }
         try {
             newPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             newPlayer.setOnPreparedListener(this);
@@ -3601,7 +3617,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         final Song song = queue.get(index);
         if (song == null || song.id == (currentSong == null ? -1L : currentSong.id)) return;
 
-        final MediaPlayer preload = new MediaPlayer();
+        final MediaPlayer preload = createMediaPlayerSafely("preloading track " + song.id);
+        if (preload == null) return;
         nextPlayer = preload;
         nextSong = song;
         nextQueueIndex = index;
@@ -3828,7 +3845,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             try { failed.release(); } catch (Exception ignored) { }
         }
 
-        final MediaPlayer retry = new MediaPlayer();
+        final MediaPlayer retry = createMediaPlayerSafely("fallback for track " + currentSong.id);
+        if (retry == null) return false;
         try {
             retry.setAudioStreamType(AudioManager.STREAM_MUSIC);
             retry.setOnPreparedListener(this);
