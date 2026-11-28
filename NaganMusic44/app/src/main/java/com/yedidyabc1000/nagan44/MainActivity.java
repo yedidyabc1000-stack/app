@@ -1951,6 +1951,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return selected;
     }
 
+    /** Reads the regular Artist field for the Your Style mixer only. */
+    private String artistCreditForYourStyleSong(Song song) {
+        if (song == null || song.artist == null) return "אמן לא ידוע";
+        String artist = song.artist.trim();
+        if (artist.length() == 0 || "<unknown>".equalsIgnoreCase(artist)) {
+            return "אמן לא ידוע";
+        }
+        return artist;
+    }
+
     private int getSongRating(long songId) {
         return getSharedPreferences(PREFS, MODE_PRIVATE).getInt("song_rating_" + songId, 0);
     }
@@ -1981,14 +1991,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
      * Artist and folder names are intentionally not used as fallbacks.
      */
     private ArrayList<Song> buildYourStyleSongs(boolean randomize) {
+        // Uses each track's regular Artist tag, never the Album Artist tag.
         // A 5-star track contributes two points and a 4-star track one point.
-        // Thus two 5-star tracks or four 4-star tracks qualify an artist.
         HashMap<String, Integer> artistScores = new HashMap<String, Integer>();
         for (Song song : allSongs) {
             int rating = getSongRating(song.id);
             if (rating < MIN_HIGH_RATING) continue;
             int points = rating == 5 ? 2 : 1;
-            for (String artist : splitArtists(artistCreditForSong(song))) {
+            for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
                 String key = artist.trim().toLowerCase(Locale.US);
                 if (key.length() == 0 || "אמן לא ידוע".equals(key)) continue;
                 Integer oldScore = artistScores.get(key);
@@ -2010,7 +2020,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (candidatesByArtist.size() == 0) return new ArrayList<Song>();
 
         for (Song song : allSongs) {
-            for (String artist : splitArtists(artistCreditForSong(song))) {
+            for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
                 String key = artist.trim().toLowerCase(Locale.US);
                 ArtistMixCandidate candidate = candidatesByArtist.get(key);
                 if (candidate != null) candidate.songs.add(song);
@@ -2076,7 +2086,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                                       ArrayList<ArtistMixCandidate> allArtists) {
         if (artist == null || artist.songs.size() == 0) return null;
         Song selected = artist.songs.remove(random.nextInt(artist.songs.size()));
-        // A compilation track can credit more than one Album Artist. Remove it
+        // A compilation track can credit more than one regular Artist. Remove it
         // from every pool after selection so it never appears twice in a mix.
         for (ArtistMixCandidate other : allArtists) {
             for (int i = other.songs.size() - 1; i >= 0; i--) {
