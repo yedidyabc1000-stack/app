@@ -133,7 +133,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
     private static final String LIBRARY_CACHE_KEY = "library_cache_v3";
     private static final int MOOD_TAG_READER_VERSION = 2;
-    private static final int MAX_ARTWORK_SIZE = 2400;
+    private static final int MAX_ARTWORK_SIZE = 1200;
     private static final String TAG = "NaganMusic44";
     static final String ACTION_APP_MEDIA_BUTTON = "com.yedidyabc1000.nagan44.ACTION_MEDIA_BUTTON";
     static final String EXTRA_MEDIA_KEY_CODE = "media_key_code";
@@ -156,7 +156,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private volatile int artworkRequestToken = 0;
     private int playbackGeneration = 0;
     private final HashMap<Integer, ArrayList<Entry>> browserEntriesCache = new HashMap<Integer, ArrayList<Entry>>();
-    private final android.util.LruCache<Long, Bitmap> artworkCache = new android.util.LruCache<Long, Bitmap>(24 * 1024 * 1024) {
+    private final android.util.LruCache<Long, Bitmap> artworkCache = new android.util.LruCache<Long, Bitmap>(12 * 1024 * 1024) {
         @Override protected int sizeOf(Long key, Bitmap bitmap) { return bitmap == null ? 0 : bitmap.getByteCount(); }
     };
     private int libraryRevision = 0;
@@ -583,6 +583,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             }
             editor.putBitmap(RemoteControlClient.MetadataEditor.BITMAP_KEY_ARTWORK, remoteArtworkBitmap);
             editor.apply();
+        } catch (OutOfMemoryError memoryError) {
+            Log.w(TAG, "Not enough memory for remote artwork metadata", memoryError);
+            remoteArtworkBitmap = null;
         } catch (RuntimeException error) {
             Log.d(TAG, "Could not update lock-screen metadata", error);
         }
@@ -2467,10 +2470,18 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         try {
             pendingArtworkTask = artworkExecutor.submit(new Runnable() {
                 @Override public void run() {
-                    final Bitmap bitmap = loadArtwork(song);
-                    if (bitmap == null || Thread.currentThread().isInterrupted()
-                            || requestToken != artworkRequestToken) return;
-                    final Bitmap blurredBackground = createBlurredDarkArtwork(bitmap);
+                    final Bitmap bitmap;
+                    final Bitmap blurredBackground;
+                    try {
+                        bitmap = loadArtwork(song);
+                        if (bitmap == null || Thread.currentThread().isInterrupted()
+                                || requestToken != artworkRequestToken) return;
+                        blurredBackground = createBlurredDarkArtwork(bitmap);
+                    } catch (OutOfMemoryError memoryError) {
+                        Log.e(TAG, "Not enough memory to load artwork for track " + songId, memoryError);
+                        artworkCache.evictAll();
+                        return;
+                    }
                     if (Thread.currentThread().isInterrupted() || requestToken != artworkRequestToken) {
                         if (blurredBackground != null && !blurredBackground.isRecycled()) blurredBackground.recycle();
                         return;

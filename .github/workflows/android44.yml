@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v264-${{ github.ref }}
+  group: nagan-android44-v265-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,16 +70,16 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.4
+          tag_name: v2.6.5
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.6.4
+          name: נגן Android 4.4 – v2.6.5
           body: |
-            גרסה 2.6.3 – תיקון יציבות במעבר שירים, טעינה מהירה ומצב לילה.
-            מעבר בין שירים מעדכן את מסך הניגון הקיים, מגן על עדכוני הנגן מפני החלפת MediaPlayer בזמן רענון ציר הזמן, ומסנכרן את מקור הניגון בעת קידום שיר במיקס.
-            טעינת מטמון הספרייה, בדיקת קבצים, הכנת רשימות האמנים והאלבומים ובניית מדד המיקסים עברו לשרשור רקע.
-            הוסר שכתוב מיותר של מטמון הספרייה בכל הפעלה.
-            בעטיפות שנוצרות אוטומטית הוסר המשטח הכהה מאחורי הכיתוב; הגופן גדול יותר, צבעוני, עבה ומשתנה בין שירים.
-            תצוגת הזמן ופס ההתקדמות מתאפסים ומסתנכרנים עם השיר החדש; רוחב תוויות הזמן הוגדל. קווי ההפרדה ברשימות מותאמים לרקע במצב לילה.
+            גרסה 2.6.5 – חיזוק יציבות הנגן, מצב ערבוב וקיבוץ אמנים מדויק יותר.
+            צמצום קריסות במעברי שירים: שחרור MediaPlayer ללא reset מיותר, ביטול ניסיונות הפעלה ישנים לאחר החלפת נגן, ועובד יחיד לטעינת עטיפות כדי למנוע הצטברות מפענחי תמונות.
+            הקטנת רזולוציית עטיפות ל־1200 פיקסלים והקטנת מטמון התמונות כדי להפחית שימוש בזיכרון במכשירים ישנים.
+            לחיצה ארוכה על אמן, אלבום או רשימת השמעה מציגה פעולה לערבוב והשמעה; נוסף סמל ערבוב קטן במסך הנגן, שניתן להפעיל ולכבות.
+            רשימת האמנים משתמשת באמן־אלבום כשקיים, ובשדה האמן הרגיל כשאמן־אלבום חסר.
+            
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
@@ -91,7 +91,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.6.4-debug-apk
+          name: nagan-android44-2.6.5-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14
