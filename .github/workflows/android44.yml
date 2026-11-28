@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v265-${{ github.ref }}
+  group: nagan-android44-v266-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,15 +70,15 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.5
+          tag_name: v2.6.6
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.6.5
+          name: נגן Android 4.4 – v2.6.6
           body: |
-            גרסה 2.6.5 – חיזוק יציבות הנגן, מצב ערבוב וקיבוץ אמנים מדויק יותר.
-            צמצום קריסות במעברי שירים: שחרור MediaPlayer ללא reset מיותר, ביטול ניסיונות הפעלה ישנים לאחר החלפת נגן, ועובד יחיד לטעינת עטיפות כדי למנוע הצטברות מפענחי תמונות.
-            הקטנת רזולוציית עטיפות ל־1200 פיקסלים והקטנת מטמון התמונות כדי להפחית שימוש בזיכרון במכשירים ישנים.
-            לחיצה ארוכה על אמן, אלבום או רשימת השמעה מציגה פעולה לערבוב והשמעה; נוסף סמל ערבוב קטן במסך הנגן, שניתן להפעיל ולכבות.
-            רשימת האמנים משתמשת באמן־אלבום כשקיים, ובשדה האמן הרגיל כשאמן־אלבום חסר.
+            גרסה 2.6.6 – עדכוני ממשק, כללי קיבוץ אמנים והסרת סריקת תגיות מיותרת.
+            סמליל הערבוב הוסר ממסך הנגן, מצב הערבוב נשאר זמין דרך לחיצה ארוכה על אמן, אלבום או רשימה. חיצי הקודם והבא מוצגים בלבן ללא שינוי צורתם.
+            רשימת האמנים מתבססת אך ורק על שדה אמן־אלבום; שירים עם אמן רגיל בלבד מקובצים תחת אמן לא ידוע.
+            הוסרה שורת המיקסים ממסך הבית.
+            סריקת תגיות סולם/BPM, יצירת אינדקס מיקסים והעיבוד הנלווה הוסרו ממסלול ההפעלה וטעינת הספרייה, כדי לקצר את ההפעלה הראשונית.
             
           files: |
             releases/NaganMusic44-Android44.apk
@@ -91,7 +91,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.6.5-debug-apk
+          name: nagan-android44-2.6.6-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

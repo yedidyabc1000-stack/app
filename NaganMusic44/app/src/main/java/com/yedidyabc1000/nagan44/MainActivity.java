@@ -262,7 +262,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private TransportButton nowPlayButton;
     private TextView shuffleButton;
     private TextView repeatButton;
-    private ShuffleIndicator shuffleIndicator;
     private boolean userSeeking = false;
     private int seekDirection = 0;
     private int heldSeekPosition = 0;
@@ -380,18 +379,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     final HashMap<Integer, ArrayList<Entry>> preparedEntries =
                             cachedSongs.size() == 0 ? new HashMap<Integer, ArrayList<Entry>>()
                                     : prepareBaseBrowserEntries(cachedSongs);
-                    final HashMap<Integer, ArrayList<Song>> preparedMoodIndex =
-                            cachedSongs.size() == 0 ? new HashMap<Integer, ArrayList<Song>>()
-                                    : buildMoodMixIndex(cachedSongs);
                     handler.post(new Runnable() {
                         @Override public void run() {
                             if (isFinishing() || startupToken != libraryLoadToken) return;
                             if (cachedSongs.size() > 0) {
-                                reconcileLibrary(cachedSongs, preparedMoodIndex);
+                                reconcileLibrary(cachedSongs);
                                 browserEntriesCache.putAll(preparedEntries);
                                 loading = false;
                                 renderBrowser();
-                                scanMissingMoodTagsAsync();
                             } else {
                                 // Keep the home screen visible while the first full scan runs.
                                 loadLibraryAsync(false);
@@ -692,11 +687,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 removeHiddenSongs(loadedSongs);
                 final String cacheJson = serializeLibraryCache(loadedSongs);
                 final HashMap<Integer, ArrayList<Entry>> preparedEntries = prepareBaseBrowserEntries(loadedSongs);
-                final HashMap<Integer, ArrayList<Song>> preparedMoodIndex = buildMoodMixIndex(loadedSongs);
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (isFinishing() || token != libraryLoadToken) return;
-                        reconcileLibrary(loadedSongs, preparedMoodIndex);
+                        reconcileLibrary(loadedSongs);
                         browserEntriesCache.putAll(preparedEntries);
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                 .putString(LIBRARY_CACHE_KEY, cacheJson).apply();
@@ -906,7 +900,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         song.dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
                         song.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
                         song.albumArtPath = artworkByAlbum.get(song.albumId);
-                        readMoodTags(song);
                         songs.add(song);
                     }
                 }
@@ -1023,8 +1016,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
     }
 
-    private void reconcileLibrary(ArrayList<Song> loadedSongs,
-                                   HashMap<Integer, ArrayList<Song>> preparedMoodIndex) {
+    private void reconcileLibrary(ArrayList<Song> loadedSongs) {
         // MediaStore scans and cache reads validate hidden paths on worker threads.
         // Avoid repeating canonical filesystem checks on the UI thread.
         detailLevel = 0;
@@ -1037,8 +1029,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         moodTagScanToken++;
         moodTagScanRunning = false;
         allSongs.clear(); allSongs.addAll(loadedSongs);
-        moodMixIndex = preparedMoodIndex == null
-                ? buildMoodMixIndex(allSongs) : preparedMoodIndex;
         libraryRevision++;
         tabLoadToken++;
         browserEntriesCache.clear();
@@ -1130,8 +1120,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); } });
         addHomeRow(page, "פלייליסטים", "", customPlaylists.size() + " רשימות אישיות", "☰", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); } });
-        addHomeRow(page, "מיקסים", "", "רשימות לפי מצב רוח", "♫", compact, compactRowHeight,
-                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_MIXES, "מיקסים"); } });
         addNightModeRow(page);
 
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -1532,16 +1520,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         int count = candidates == null ? 0 : candidates.size();
         String detail = moodTagScanRunning ? "סורק תגיות..." : count + " שירים מתאימים";
         return Entry.action(title, subtitle + " · " + detail, moodId);
-    }
-
-    private HashMap<Integer, ArrayList<Song>> buildMoodMixIndex(List<Song> songs) {
-        HashMap<Integer, ArrayList<Song>> index = new HashMap<Integer, ArrayList<Song>>();
-        int[] moodIds = new int[]{MIX_HAPPY, MIX_SAD, MIX_THOUGHTFUL, MIX_RELAXED, MIX_ENERGETIC, MIX_DRAMATIC};
-        for (int moodId : moodIds) index.put(moodId, new ArrayList<Song>());
-        for (Song song : songs) {
-            for (Integer moodId : moodIdsForSong(song)) index.get(moodId).add(song);
-        }
-        return index;
     }
 
     private ArrayList<Integer> moodIdsForSong(Song song) {
@@ -2239,16 +2217,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private String artistCreditForSong(Song song) {
-        if (song == null) return "אמן לא ידוע";
-        String albumArtist = song.albumArtist == null ? "" : song.albumArtist.trim();
-        if (albumArtist.length() > 0 && !"<unknown>".equalsIgnoreCase(albumArtist)) {
-            return albumArtist;
+        if (song == null || song.albumArtist == null) return "אמן לא ידוע";
+        String albumArtist = song.albumArtist.trim();
+        if (albumArtist.length() == 0 || "<unknown>".equalsIgnoreCase(albumArtist)) {
+            return "אמן לא ידוע";
         }
-        String trackArtist = song.artist == null ? "" : song.artist.trim();
-        if (trackArtist.length() > 0 && !"<unknown>".equalsIgnoreCase(trackArtist)) {
-            return trackArtist;
-        }
-        return "אמן לא ידוע";
+        return albumArtist;
     }
 
     /** Splits only a standalone X separator, so letters inside normal artist names stay intact. */
@@ -2326,7 +2300,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         showingNowPlaying = true;
         shuffleButton = null;
         repeatButton = null;
-        shuffleIndicator = null;
         nowPlayingRoot = new LinearLayout(this);
         nowPlayingRoot.setOrientation(LinearLayout.VERTICAL);
         nowPlayingRoot.setBackgroundColor(COLOR_BG);
@@ -2433,17 +2406,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         nextParams.leftMargin = dp(24);
         controls.addView(next, nextParams);
 
-        shuffleIndicator = new ShuffleIndicator(this);
-        shuffleIndicator.setShuffleEnabled(shuffle);
-        shuffleIndicator.setContentDescription(shuffle ? "מצב ערבוב פעיל" : "הפעלת מצב ערבוב");
-        shuffleIndicator.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                setShuffleMode(!shuffle);
-            }
-        });
-        LinearLayout.LayoutParams shuffleParams = new LinearLayout.LayoutParams(dp(30), dp(42));
-        shuffleParams.leftMargin = dp(8);
-        controls.addView(shuffleIndicator, shuffleParams);
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
 
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -3037,10 +2999,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         updateRemotePlaybackState();
         if (miniPlay != null) miniPlay.setImageResource(playing ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
         if (shuffleButton != null) shuffleButton.setTextColor(shuffle ? COLOR_ACCENT : COLOR_SUB);
-        if (shuffleIndicator != null) {
-            shuffleIndicator.setShuffleEnabled(shuffle);
-            shuffleIndicator.setContentDescription(shuffle ? "מצב ערבוב פעיל" : "הפעלת מצב ערבוב");
-        }
         if (repeatButton != null) {
             repeatButton.setText(repeatMode == 2 ? "1↻" : "↻");
             repeatButton.setTextColor(repeatMode == 0 ? COLOR_SUB : COLOR_ACCENT);
@@ -3337,90 +3295,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (parsed >= 30.0 && parsed <= 300.0) return (int) Math.round(parsed);
         } catch (NumberFormatException ignored) { }
         return 0;
-    }
-
-    private void scanMissingMoodTagsAsync() {
-        final ArrayList<Song> librarySnapshot = new ArrayList<Song>(allSongs);
-        final ArrayList<Song> toScan = new ArrayList<Song>();
-        for (Song song : librarySnapshot) if (song.moodTagReaderVersion < MOOD_TAG_READER_VERSION) toScan.add(song);
-        if (toScan.size() == 0) {
-            moodMixIndex = buildMoodMixIndex(allSongs);
-            return;
-        }
-        final int token = ++moodTagScanToken;
-        final int revision = libraryRevision;
-        moodTagScanRunning = true;
-        Thread worker = new Thread(new Runnable() {
-            @Override public void run() {
-                final HashMap<Long, MoodTagData> found = new HashMap<Long, MoodTagData>();
-                for (Song song : toScan) found.put(song.id, readMoodTags(song.path));
-                // Serialize a detached snapshot here, not on the UI thread.
-                final String updatedCache = serializeMoodTagCache(librarySnapshot, found);
-                handler.post(new Runnable() {
-                    @Override public void run() {
-                        if (isFinishing() || token != moodTagScanToken || revision != libraryRevision) return;
-                        HashMap<Long, Song> byId = new HashMap<Long, Song>();
-                        for (Song song : allSongs) byId.put(song.id, song);
-                        for (Map.Entry<Long, MoodTagData> item : found.entrySet()) {
-                            Song current = byId.get(item.getKey());
-                            if (current == null) continue;
-                            current.key = item.getValue().key;
-                            current.bpm = item.getValue().bpm;
-                            current.genre = item.getValue().genre;
-                            current.moodTagsScanned = true;
-                            current.moodTagReaderVersion = MOOD_TAG_READER_VERSION;
-                        }
-                        moodTagScanRunning = false;
-                        moodMixIndex = buildMoodMixIndex(allSongs);
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                                .putString(LIBRARY_CACHE_KEY, updatedCache).apply();
-                        browserEntriesCache.remove(TAB_MIXES);
-                        if (activeTab == TAB_MIXES && detailLevel == 0) {
-                            renderBrowser();
-                        } else if (activeTab == TAB_MIXES && detailLevel == 1) {
-                            visibleEntries.clear();
-                            addMoodEntries(visibleEntries);
-                            renderBrowser();
-                        }
-                        Toast.makeText(MainActivity.this, "סריקת תגיות המוזיקה הושלמה", Toast.LENGTH_SHORT).show();
-                    }
-                });
-            }
-        }, "nagan-mood-tag-scan");
-        worker.setPriority(Thread.MIN_PRIORITY);
-        worker.start();
-    }
-
-    private String serializeMoodTagCache(List<Song> songs, Map<Long, MoodTagData> updates) {
-        ArrayList<Song> detached = new ArrayList<Song>(songs.size());
-        for (Song source : songs) {
-            Song copy = new Song();
-            copy.id = source.id;
-            copy.albumId = source.albumId;
-            copy.duration = source.duration;
-            copy.dateAdded = source.dateAdded;
-            copy.title = source.title;
-            copy.artist = source.artist;
-            copy.album = source.album;
-            copy.path = source.path;
-            copy.albumArtPath = source.albumArtPath;
-            copy.albumArtist = source.albumArtist;
-            copy.key = source.key;
-            copy.bpm = source.bpm;
-            copy.genre = source.genre;
-            copy.moodTagsScanned = source.moodTagsScanned;
-            copy.moodTagReaderVersion = source.moodTagReaderVersion;
-            MoodTagData data = updates.get(source.id);
-            if (data != null) {
-                copy.key = data.key;
-                copy.bpm = data.bpm;
-                copy.genre = data.genre;
-                copy.moodTagsScanned = true;
-                copy.moodTagReaderVersion = MOOD_TAG_READER_VERSION;
-            }
-            detached.add(copy);
-        }
-        return serializeLibraryCache(detached);
     }
 
     private void updateMiniPlayerText() {
@@ -4437,7 +4311,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
             float unit = Math.min(getWidth(), getHeight()) * (type == TYPE_PLAY ? 0.66f : 0.44f);
-            iconPaint.setColor(android.graphics.Color.BLACK);
+            iconPaint.setColor(type == TYPE_PLAY
+                    ? android.graphics.Color.BLACK : android.graphics.Color.WHITE);
             iconPaint.setStyle(Paint.Style.FILL);
             iconPaint.setStrokeWidth(dp(2.1f));
             iconPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -4483,62 +4358,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 canvas.drawRoundRect(new RectF(cx - unit * 0.47f, cy - halfHeight,
                         cx - unit * 0.34f, cy + halfHeight), dp(1.2f), dp(1.2f), iconPaint);
             }
-        }
-    }
-
-    /** Small crossed-arrow shuffle toggle drawn to match the transport controls. */
-    private class ShuffleIndicator extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private boolean enabled = false;
-
-        ShuffleIndicator(Activity context) {
-            super(context);
-            setFocusable(true);
-            setClickable(true);
-        }
-
-        void setShuffleEnabled(boolean value) {
-            if (enabled != value) {
-                enabled = value;
-                invalidate();
-            }
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            float left = dp(4), right = w - dp(4);
-            float top = h * 0.30f, bottom = h * 0.70f;
-            float centerX = w * 0.52f;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.8f));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(enabled ? COLOR_ACCENT : COLOR_SUB);
-
-            Path upper = new Path();
-            upper.moveTo(left, top);
-            upper.cubicTo(w * 0.38f, top, w * 0.58f, bottom, right - dp(3), bottom);
-            canvas.drawPath(upper, paint);
-            Path lower = new Path();
-            lower.moveTo(left, bottom);
-            lower.cubicTo(w * 0.38f, bottom, w * 0.58f, top, right - dp(3), top);
-            canvas.drawPath(lower, paint);
-
-            paint.setStyle(Paint.Style.FILL);
-            Path arrowTop = new Path();
-            arrowTop.moveTo(right - dp(7), top - dp(4));
-            arrowTop.lineTo(right, top);
-            arrowTop.lineTo(right - dp(7), top + dp(4));
-            arrowTop.close();
-            canvas.drawPath(arrowTop, paint);
-            Path arrowBottom = new Path();
-            arrowBottom.moveTo(right - dp(7), bottom - dp(4));
-            arrowBottom.lineTo(right, bottom);
-            arrowBottom.lineTo(right - dp(7), bottom + dp(4));
-            arrowBottom.close();
-            canvas.drawPath(arrowBottom, paint);
         }
     }
 
