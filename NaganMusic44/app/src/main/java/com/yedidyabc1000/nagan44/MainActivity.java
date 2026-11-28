@@ -131,7 +131,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int COLOR_SUB = 0xff777777;
     private static final String PREFS = "nagan_player_stats";
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
-    private static final String LIBRARY_CACHE_KEY = "library_cache_v3";
+    private static final String LIBRARY_CACHE_KEY = "library_cache_v4";
     private static final int MOOD_TAG_READER_VERSION = 2;
     private static final int MAX_ARTWORK_SIZE = 1200;
     private static final String TAG = "NaganMusic44";
@@ -246,6 +246,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private LinearLayout tabsRow;
     private ListView listView;
     private LinearLayout miniPlayer;
+    private Bitmap currentBlurredArtwork;
     private TextView miniTitle;
     private TextView miniSubtitle;
     private ImageButton miniPlay;
@@ -809,32 +810,57 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         setContentView(root);
     }
 
+    /**
+     * Reads Album Artist from this exact audio file. Never substitutes the
+     * regular Artist tag, folder name, or album-level MediaStore artist.
+     */
+    private String readAlbumArtistTag(Song song) {
+        if (song == null) return null;
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        String value = null;
+        try {
+            if (song.path != null && song.path.length() > 0) {
+                retriever.setDataSource(song.path);
+            } else if (song.uri != null) {
+                retriever.setDataSource(this, song.uri);
+            } else {
+                return null;
+            }
+            value = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST);
+        } catch (Exception error) {
+            // An unreadable/missing Album Artist tag means "unknown" by design.
+            Log.d(TAG, "Album Artist tag unavailable for audio id " + song.id);
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+        if (value == null) return null;
+        value = value.trim();
+        if (value.length() == 0 || "<unknown>".equalsIgnoreCase(value)) return null;
+        return value;
+    }
+
     private ArrayList<Song> scanLibrary() {
         ArrayList<Song> songs = new ArrayList<Song>();
         Cursor cursor = null;
-        // Fetch artwork paths once per album instead of querying MediaStore once
-        // for every track. This is substantially faster on older devices.
+        // Artwork remains album-scoped, but Album Artist must be read from each
+        // individual audio file. The Albums.ARTIST field is not that tag.
         HashMap<Long, String> artworkByAlbum = new HashMap<Long, String>();
-        HashMap<Long, String> albumArtistByAlbum = new HashMap<Long, String>();
         HashMap<String, Boolean> visibleDirectoryCache = new HashMap<String, Boolean>();
         Cursor albumsCursor = null;
         try {
             albumsCursor = getContentResolver().query(
                     MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
-                    new String[]{MediaStore.Audio.Albums._ID, MediaStore.Audio.Albums.ALBUM_ART, MediaStore.Audio.Albums.ARTIST},
+                    new String[]{MediaStore.Audio.Albums._ID, MediaStore.Audio.Albums.ALBUM_ART},
                     null, null, null);
             if (albumsCursor != null) {
                 int albumIdCol = albumsCursor.getColumnIndex(MediaStore.Audio.Albums._ID);
                 int artCol = albumsCursor.getColumnIndex(MediaStore.Audio.Albums.ALBUM_ART);
-                int albumArtistCol = albumsCursor.getColumnIndex(MediaStore.Audio.Albums.ARTIST);
                 if (albumIdCol >= 0) {
                     while (albumsCursor.moveToNext()) {
                         long albumId = albumsCursor.getLong(albumIdCol);
-                        String artPath = albumsCursor.getString(artCol);
-                        if (artPath != null && artPath.length() > 0) artworkByAlbum.put(albumId, artPath);
-                        if (albumArtistCol >= 0) {
-                            String albumArtist = albumsCursor.getString(albumArtistCol);
-                            if (albumArtist != null && albumArtist.trim().length() > 0 && !"<unknown>".equalsIgnoreCase(albumArtist.trim())) albumArtistByAlbum.put(albumId, albumArtist.trim());
+                        if (artCol >= 0) {
+                            String artPath = albumsCursor.getString(artCol);
+                            if (artPath != null && artPath.length() > 0) artworkByAlbum.put(albumId, artPath);
                         }
                     }
                 }
@@ -892,7 +918,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         song.artist = artistCol >= 0 ? clean(cursor.getString(artistCol), "אמן לא ידוע") : "אמן לא ידוע";
                         song.album = albumCol >= 0 ? clean(cursor.getString(albumCol), "אלבום לא ידוע") : "אלבום לא ידוע";
                         song.albumId = albumIdCol >= 0 ? cursor.getLong(albumIdCol) : -1;
-                        song.albumArtist = albumArtistByAlbum.get(song.albumId);
                         song.duration = durationCol >= 0 ? cursor.getLong(durationCol) : 0;
                         song.path = pathCol >= 0 ? cursor.getString(pathCol) : null;
                         song.displayName = displayNameCol >= 0 ? cursor.getString(displayNameCol) : null;
@@ -900,6 +925,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         song.dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
                         song.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
                         song.albumArtPath = artworkByAlbum.get(song.albumId);
+                        song.albumArtist = readAlbumArtistTag(song);
                         songs.add(song);
                     }
                 }
@@ -2270,7 +2296,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), 0, dp(8), 0);
-        bar.setBackgroundColor(COLOR_BAR);
+        if (currentBlurredArtwork != null && !currentBlurredArtwork.isRecycled()) {
+            bar.setBackgroundDrawable(new DarkArtworkDrawable(currentBlurredArtwork));
+        } else {
+            bar.setBackgroundColor(COLOR_BAR);
+        }
         miniPlay = new ImageButton(this);
         miniPlay.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         miniPlay.setImageResource(isPlaying() ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
@@ -2921,8 +2951,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private void applyNowPlayingBackground(Bitmap blurredArtwork, ImageView target) {
         if (target == null || nowArt != target || currentSong == null
                 || target.getParent() == null || blurredArtwork == null) return;
+        currentBlurredArtwork = blurredArtwork;
         if (nowPlayingRoot != null) {
             nowPlayingRoot.setBackgroundDrawable(new DarkArtworkDrawable(blurredArtwork));
+        }
+        if (miniPlayer != null) {
+            miniPlayer.setBackgroundDrawable(new DarkArtworkDrawable(blurredArtwork));
         }
         View holder = (View) target.getParent();
         holder.setBackgroundColor(android.graphics.Color.TRANSPARENT);

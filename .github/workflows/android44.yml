@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v266-${{ github.ref }}
+  group: nagan-android44-v267-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,15 +70,13 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.6
+          tag_name: v2.6.7
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.6.6
+          name: נגן Android 4.4 – v2.6.7
           body: |
-            גרסה 2.6.6 – עדכוני ממשק, כללי קיבוץ אמנים והסרת סריקת תגיות מיותרת.
-            סמליל הערבוב הוסר ממסך הנגן, מצב הערבוב נשאר זמין דרך לחיצה ארוכה על אמן, אלבום או רשימה. חיצי הקודם והבא מוצגים בלבן ללא שינוי צורתם.
-            רשימת האמנים מתבססת אך ורק על שדה אמן־אלבום; שירים עם אמן רגיל בלבד מקובצים תחת אמן לא ידוע.
-            הוסרה שורת המיקסים ממסך הבית.
-            סריקת תגיות סולם/BPM, יצירת אינדקס מיקסים והעיבוד הנלווה הוסרו ממסלול ההפעלה וטעינת הספרייה, כדי לקצר את ההפעלה הראשונית.
+            גרסה 2.6.7 – תיקון שיוך אמנים ושיפור הרקע של הנגן הממוזער.
+            רשימת האמנים נקבעת לפי תגית Album Artist של כל קובץ בנפרד. שיר ללא תגית כזו משויך ל״אמן לא ידוע״; אין שימוש בתגית Artist, בשם התיקייה או בפרטי האמן של רשומת האלבום.
+            הרקע של נגן השיר הממוזער בתחתית המסך משתמש בצבעים המטושטשים של עטיפת השיר, כמו במסך הנגן המלא.
             
           files: |
             releases/NaganMusic44-Android44.apk
@@ -91,7 +89,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.6.6-debug-apk
+          name: nagan-android44-2.6.7-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14
