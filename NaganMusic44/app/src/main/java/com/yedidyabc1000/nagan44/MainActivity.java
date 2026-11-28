@@ -122,6 +122,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final long CROSSFADE_MAX_MS = 4000L;
     private static final int REQUEST_IMPORT_PLAYLIST = 411;
     private static final int CUSTOM_PLAYLIST_BASE = 1000;
+    private static final int PLAYLIST_FAVORITES = 4;
+    private static final int PLAYLIST_YOUR_STYLE = 5;
+    private static final int MIN_HIGH_RATING = 4;
     private int COLOR_DARK = 0xff252525;
     private int COLOR_BAR = 0xff383838;
     private int COLOR_ACCENT = 0xff00b9cc;
@@ -1517,6 +1520,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 UserPlaylist playlist = customPlaylists.get(i);
                 visibleEntries.add(Entry.playlist(playlist.name, playlist.songIds.size() + " שירים", CUSTOM_PLAYLIST_BASE + i));
             }
+            visibleEntries.add(Entry.playlist("האהובים", "שירים בדירוג 4–5 כוכבים", PLAYLIST_FAVORITES));
+            visibleEntries.add(Entry.playlist("הסגנון שלך", "שירים נוספים מאמנים שאהבת", PLAYLIST_YOUR_STYLE));
             visibleEntries.add(Entry.playlist("המושמעים ביותר", "השירים המושמעים ביותר לפי מספר השמעות", 1));
             visibleEntries.add(Entry.playlist("כל השירים", allSongs.size() + " שירים", 2));
             visibleEntries.add(Entry.playlist("נוספו לאחרונה", "השירים שנוספו למכשיר לאחרונה", 3));
@@ -1894,7 +1899,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             showTrackList(entry.title, entry.songs == null
                     ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs));
         } else if (entry.type == Entry.TYPE_PLAYLIST) {
-            showTrackList(entry.title, songsForPlaylistEntry(entry));
+            ArrayList<Song> playlistSongs = songsForPlaylistEntry(entry);
+            if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_FAVORITES) {
+                Toast.makeText(this, "עדיין אין שירים בדירוג 4 כוכבים ומעלה", Toast.LENGTH_LONG).show();
+            } else if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_YOUR_STYLE) {
+                Toast.makeText(this, "דרג כמה שירים ב-4 או 5 כוכבים כדי לבנות את הסגנון שלך", Toast.LENGTH_LONG).show();
+            } else {
+                showTrackList(entry.title, playlistSongs);
+            }
         }
     }
 
@@ -1929,19 +1941,99 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     return b.dateAdded < a.dateAdded ? -1 : 1;
                 }
             });
+        } else if (entry.playlistId == PLAYLIST_FAVORITES) {
+            selected.addAll(buildHighlyRatedSongs(true));
+        } else if (entry.playlistId == PLAYLIST_YOUR_STYLE) {
+            selected.addAll(buildYourStyleSongs(true));
         }
         return selected;
     }
 
+    private int getSongRating(long songId) {
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getInt("song_rating_" + songId, 0);
+    }
+
+    private void saveSongRating(long songId, int rating) {
+        android.content.SharedPreferences.Editor editor =
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        String key = "song_rating_" + songId;
+        if (rating >= 1 && rating <= 5) editor.putInt(key, rating);
+        else editor.remove(key);
+        editor.apply();
+        browserEntriesCache.remove(TAB_PLAYLISTS);
+    }
+
+    /** Songs personally rated four or five stars, in a fresh random order. */
+    private ArrayList<Song> buildHighlyRatedSongs(boolean randomize) {
+        ArrayList<Song> selected = new ArrayList<Song>();
+        for (Song song : allSongs) {
+            if (getSongRating(song.id) >= MIN_HIGH_RATING) selected.add(song);
+        }
+        if (randomize && selected.size() > 1) Collections.shuffle(selected, random);
+        return selected;
+    }
+
+    /**
+     * Learns preferred Album Artists from highly rated tracks, then includes
+     * every library track by those artists, including tracks not yet rated.
+     * Artist and folder names are intentionally not used as fallbacks.
+     */
+    private ArrayList<Song> buildYourStyleSongs(boolean randomize) {
+        HashSet<String> preferredArtists = new HashSet<String>();
+        for (Song song : allSongs) {
+            if (getSongRating(song.id) < MIN_HIGH_RATING) continue;
+            for (String artist : splitArtists(artistCreditForSong(song))) {
+                String normalized = artist.trim().toLowerCase(Locale.US);
+                if (normalized.length() > 0 && !"אמן לא ידוע".equals(normalized)) {
+                    preferredArtists.add(normalized);
+                }
+            }
+        }
+
+        ArrayList<Song> selected = new ArrayList<Song>();
+        if (preferredArtists.size() == 0) return selected;
+        for (Song song : allSongs) {
+            for (String artist : splitArtists(artistCreditForSong(song))) {
+                String normalized = artist.trim().toLowerCase(Locale.US);
+                if (preferredArtists.contains(normalized)) {
+                    selected.add(song);
+                    break;
+                }
+            }
+        }
+        if (randomize && selected.size() > 1) Collections.shuffle(selected, random);
+        return selected;
+    }
+
     private void showSongActions(final Song song) {
-        final String[] actions = new String[]{"נגן אחרי השיר הנוכחי", "הוסף לרשימת השמעה", "ערבב והשמע את הרשימה"};
+        final String[] actions = new String[]{"דרג את השיר", "נגן אחרי השיר הנוכחי", "הוסף לרשימת השמעה", "ערבב והשמע את הרשימה"};
         new AlertDialog.Builder(this).setTitle(song.title).setItems(actions, new DialogInterface.OnClickListener() {
             @Override public void onClick(DialogInterface dialog, int which) {
-                if (which == 0) playAfterCurrent(song);
-                else if (which == 1) showAddSongToPlaylist(song);
+                if (which == 0) showSongRatingDialog(song);
+                else if (which == 1) playAfterCurrent(song);
+                else if (which == 2) showAddSongToPlaylist(song);
                 else shuffleAndPlay(getVisibleSongEntries());
             }
         }).show();
+    }
+
+    private void showSongRatingDialog(final Song song) {
+        final int currentRating = getSongRating(song.id);
+        String title = "דירוג השיר";
+        if (currentRating > 0) title += "  •  דירוג נוכחי: " + currentRating + "/5";
+        final String[] ratings = new String[]{
+                "★☆☆☆☆", "★★☆☆☆", "★★★☆☆", "★★★★☆", "★★★★★", "הסר דירוג"
+        };
+        new AlertDialog.Builder(this).setTitle(title)
+                .setItems(ratings, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        int rating = which == 5 ? 0 : which + 1;
+                        saveSongRating(song.id, rating);
+                        Toast.makeText(MainActivity.this,
+                                rating == 0 ? "הדירוג הוסר" : "הדירוג נשמר: " + rating + "/5",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }).show();
     }
 
     private void showEntryShuffleActions(final Entry entry) {
