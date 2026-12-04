@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v272-${{ github.ref }}
+  group: nagan-android44-v273-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,12 +70,13 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.7.2
+          tag_name: v2.7.3
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.7.2
+          name: נגן Android 4.4 – v2.7.3
           body: |
-            גרסה 2.7.2 – תיקון הצגת ספירות האמנים והאלבומים במסך הבית, הכנת הרשימות במטמון ומניעת סריקה חוזרת מיותרת בעת פתיחת הנגן.
-                      files: |
+            גרסה 2.7.3 – תיקון פרסום קובצי ה־APK וקובץ המקור כקבצים מצורפים לשחרור GitHub.
+            כוללת גם את תיקוני המטמון וספירות האמנים והאלבומים מגרסה 2.7.2.
+          files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
           fail_on_unmatched_files: true
@@ -83,10 +84,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Ensure release assets are attached
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload v2.7.3 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.7.2-debug-apk
+          name: nagan-android44-2.7.3-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14
