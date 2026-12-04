@@ -144,6 +144,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final String PREFS = "nagan_player_stats";
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
     private static final String LIBRARY_CACHE_KEY = "library_cache_v4";
+    private static final String LIBRARY_SONG_COUNT_KEY = "library_song_count";
+    private static final String LIBRARY_ARTIST_COUNT_KEY = "library_artist_count";
+    private static final String LIBRARY_ALBUM_COUNT_KEY = "library_album_count";
     private static final int MOOD_TAG_READER_VERSION = 2;
     private static final int MAX_ARTWORK_SIZE = 1200;
     private static final String TAG = "NaganMusic44";
@@ -253,6 +256,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private String detailTitle = "";
     private int selectedPosition = 0;
     private boolean nightMode = false;
+    private int cachedSongCount = -1;
+    private int cachedArtistCount = -1;
+    private int cachedAlbumCount = -1;
+    private long mediaObserverIgnoreUntil = 0L;
     private final ArrayList<BrowserNavigationState> navigationStack =
             new ArrayList<BrowserNavigationState>();
 
@@ -388,6 +395,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         nightMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY, false);
         voiceClarityEnabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(VOICE_CLARITY_KEY, false);
+        cachedSongCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_SONG_COUNT_KEY, -1);
+        cachedArtistCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
+        cachedAlbumCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
         applyThemePalette();
         registerMediaControls();
         handler.post(progressRunnable);
@@ -400,11 +410,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             Thread cacheWorker = new Thread(new Runnable() {
                 @Override public void run() {
                     final ArrayList<Song> cachedSongs = readLibraryCache();
+                    final HashMap<Integer, ArrayList<Entry>> preparedEntries = cachedSongs.size() == 0
+                            ? new HashMap<Integer, ArrayList<Entry>>() : prepareBaseBrowserEntries(cachedSongs);
                     handler.post(new Runnable() {
                         @Override public void run() {
                             if (isFinishing() || startupToken != libraryLoadToken) return;
                             if (cachedSongs.size() > 0) {
                                 reconcileLibrary(cachedSongs);
+                                browserEntriesCache.putAll(preparedEntries);
+                                updateCachedLibraryCounts(preparedEntries, cachedSongs.size());
                                 loading = false;
                                 renderAfterLibraryLoad();
                             } else {
@@ -653,9 +667,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void registerMediaObserver() {
         if (mediaObserver != null || !hasStoragePermission()) return;
+        mediaObserverIgnoreUntil = SystemClock.elapsedRealtime() + 5000L;
         mediaObserver = new ContentObserver(handler) {
             @Override public void onChange(boolean selfChange) { onChange(selfChange, null); }
             @Override public void onChange(boolean selfChange, Uri uri) {
+                if (SystemClock.elapsedRealtime() < mediaObserverIgnoreUntil) return;
                 handler.removeCallbacks(scanChangedMedia); handler.postDelayed(scanChangedMedia, 1400L);
             }
         };
@@ -717,6 +733,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         if (isFinishing() || token != libraryLoadToken) return;
                         reconcileLibrary(loadedSongs);
                         browserEntriesCache.putAll(preparedEntries);
+                        updateCachedLibraryCounts(preparedEntries, loadedSongs.size());
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                 .putString(LIBRARY_CACHE_KEY, cacheJson).apply();
                         loading = false;
@@ -738,7 +755,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         ArrayList<Song> songs = new ArrayList<Song>();
         String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LIBRARY_CACHE_KEY, "");
         if (saved == null || saved.length() == 0) return songs;
-        HashMap<String, Boolean> visibleDirectoryCache = new HashMap<String, Boolean>();
         try {
             JSONArray array = new JSONArray(saved);
             for (int i = 0; i < array.length(); i++) {
@@ -758,9 +774,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 if (song.path.length() == 0) song.path = null;
                 song.displayName = item.optString("displayName", "");
                 if (song.displayName.length() == 0) song.displayName = null;
-                // The cache format was bumped so every device performs a fresh
-                // MediaStore scan, and cached rows are still checked independently.
-                if (!isVisibleAudioPath(song.path, song.displayName, visibleDirectoryCache)) continue;
                 song.albumArtPath = item.optString("albumArtPath", "");
                 if (song.albumArtPath.length() == 0) song.albumArtPath = null;
                 song.albumArtist = item.optString("albumArtist", "");
@@ -1162,15 +1175,18 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         renderNowPlaying();
                     }
                 });
-        addHomeRow(page, "שירים", "", loading ? "טוען ספרייה..." : allSongs.size() + " שירים", "≡", compact, compactRowHeight,
+        String songsMeta = cachedSongCount >= 0 ? cachedSongCount + " שירים" : (loading ? "טוען ספרייה..." : allSongs.size() + " שירים");
+        addHomeRow(page, "שירים", "", songsMeta, "≡", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_SONGS, "שירים"); } });
         ArrayList<Entry> cachedArtists = browserEntriesCache.get(TAB_ARTISTS);
         ArrayList<Entry> cachedAlbums = browserEntriesCache.get(TAB_ALBUMS);
-        addHomeRow(page, "אמנים", "", loading && cachedArtists == null ? "טוען..." :
-                (cachedArtists == null ? 0 : cachedArtists.size()) + " אמנים", "♬", compact, compactRowHeight,
+        int artistCount = cachedArtists != null ? cachedArtists.size() : cachedArtistCount;
+        String artistsMeta = artistCount >= 0 ? artistCount + " אמנים" : (loading ? "טוען..." : "0 אמנים");
+        addHomeRow(page, "אמנים", "", artistsMeta, "♬", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ARTISTS, "אמנים"); } });
-        addHomeRow(page, "אלבומים", "", loading && cachedAlbums == null ? "טוען..." :
-                (cachedAlbums == null ? 0 : cachedAlbums.size()) + " אלבומים", "▤", compact, compactRowHeight,
+        int albumCount = cachedAlbums != null ? cachedAlbums.size() : cachedAlbumCount;
+        String albumsMeta = albumCount >= 0 ? albumCount + " אלבומים" : (loading ? "טוען..." : "0 אלבומים");
+        addHomeRow(page, "אלבומים", "", albumsMeta, "▤", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); } });
         addHomeRow(page, "פלייליסטים", "", customPlaylists.size() + " רשימות אישיות", "☰", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); } });
@@ -1903,6 +1919,19 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         for (AlbumGroup album : albums) albumEntries.add(Entry.album(album.title, artistLabel(album.songs), album.songs));
         result.put(TAB_ALBUMS, albumEntries);
         return result;
+    }
+
+
+    private void updateCachedLibraryCounts(HashMap<Integer, ArrayList<Entry>> preparedEntries, int songCount) {
+        ArrayList<Entry> artists = preparedEntries.get(TAB_ARTISTS);
+        ArrayList<Entry> albums = preparedEntries.get(TAB_ALBUMS);
+        cachedSongCount = songCount;
+        cachedArtistCount = artists == null ? 0 : artists.size();
+        cachedAlbumCount = albums == null ? 0 : albums.size();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putInt(LIBRARY_SONG_COUNT_KEY, cachedSongCount)
+                .putInt(LIBRARY_ARTIST_COUNT_KEY, cachedArtistCount)
+                .putInt(LIBRARY_ALBUM_COUNT_KEY, cachedAlbumCount).apply();
     }
 
     private void prepareBrowserEntriesCacheAsync(final ArrayList<Song> snapshot) {
