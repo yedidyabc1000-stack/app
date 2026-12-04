@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v270-${{ github.ref }}
+  group: nagan-android44-v271-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,12 +70,12 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.7.0
+          tag_name: v2.7.1
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.7.0
+          name: נגן Android 4.4 – v2.7.1
           body: |
-            גרסה 2.7.0 – תיקון מקור האמן בפלייליסט ״הסגנון שלך״.
-            אלגוריתם המיקס משתמש בתגית Artist הרגילה של כל שיר (MediaStore.Audio.Media.ARTIST), ולא בתגית Album Artist. יתר האלגוריתם נשאר זהה: ניקוד לפי דירוגים, סף הצטרפות, בחירה אקראית ומגבלה של עד 35 שירים.
+            גרסה 2.7.1 – תיקון מקור האמן בפלייליסט ״הסגנון שלך״.
+            ״הסגנון שלך״ משתמש בתגית Artist הרגילה: מעל 40% שירים בדירוג 4–5 עד 9 שירים לאמן, מעל 30% בין 10 ל־20, ומעל 20% מעל 20 שירים. נוספו הגדרות, ייצוא וייבוא גיבוי, EQ לשיפור בהירות דיבור וזכירת מיקום בהקלטות ארוכות.
             
           files: |
             releases/NaganMusic44-Android44.apk
@@ -88,7 +88,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.7.0-debug-apk
+          name: nagan-android44-2.7.1-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

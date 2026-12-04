@@ -32,6 +32,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.util.Log;
 import android.media.AudioManager;
+import android.media.audiofx.Equalizer;
 import android.media.MediaPlayer;
 import android.media.MediaMetadataRetriever;
 import android.media.RemoteControlClient;
@@ -72,6 +73,7 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.BufferedReader;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.io.ByteArrayOutputStream;
@@ -121,6 +123,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final long MIN_COUNTED_PLAY_MS = 60000L;
     private static final long CROSSFADE_MAX_MS = 4000L;
     private static final int REQUEST_IMPORT_PLAYLIST = 411;
+    private static final int REQUEST_EXPORT_BACKUP = 412;
+    private static final int REQUEST_IMPORT_BACKUP = 413;
+    private static final String LAST_SONG_ID_KEY = "last_song_id";
+    private static final String VOICE_CLARITY_KEY = "voice_clarity_enabled";
+    private static final long LONG_TRACK_RESUME_THRESHOLD_MS = 20L * 60L * 1000L;
     private static final int CUSTOM_PLAYLIST_BASE = 1000;
     private static final int PLAYLIST_FAVORITES = 4;
     private static final int PLAYLIST_YOUR_STYLE = 5;
@@ -236,6 +243,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private boolean shuffle = false;
     private boolean loading = false;
     private boolean showingNowPlaying = false;
+    private boolean showingSettings = false;
+    private boolean softLeftKeyConsumed = false;
+    private boolean launchRestorePending = true;
+    private boolean voiceClarityEnabled = false;
+    private long lastResumeSaveRealtime = 0L;
+    private Equalizer voiceEqualizer;
     private int detailLevel = 0;
     private String detailTitle = "";
     private int selectedPosition = 0;
@@ -348,6 +361,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
                 if (tickPlayer == player && playerPrepared && valid) {
                     updateListenTracker();
+                    if (SystemClock.elapsedRealtime() - lastResumeSaveRealtime >= 8000L) {
+                        persistCurrentTrackPosition(tickPlayer, position, duration);
+                        lastResumeSaveRealtime = SystemClock.elapsedRealtime();
+                    }
                     if (seekBar != null && !userSeeking) updateSeekBarTimeline(position, duration);
                     if (elapsedText != null) elapsedText.setText(formatTime(position));
                     if (durationText != null) durationText.setText(formatTime(duration));
@@ -370,6 +387,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         nightMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY, false);
+        voiceClarityEnabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(VOICE_CLARITY_KEY, false);
         applyThemePalette();
         registerMediaControls();
         handler.post(progressRunnable);
@@ -382,17 +400,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             Thread cacheWorker = new Thread(new Runnable() {
                 @Override public void run() {
                     final ArrayList<Song> cachedSongs = readLibraryCache();
-                    final HashMap<Integer, ArrayList<Entry>> preparedEntries =
-                            cachedSongs.size() == 0 ? new HashMap<Integer, ArrayList<Entry>>()
-                                    : prepareBaseBrowserEntries(cachedSongs);
                     handler.post(new Runnable() {
                         @Override public void run() {
                             if (isFinishing() || startupToken != libraryLoadToken) return;
                             if (cachedSongs.size() > 0) {
                                 reconcileLibrary(cachedSongs);
-                                browserEntriesCache.putAll(preparedEntries);
                                 loading = false;
-                                renderBrowser();
+                                renderAfterLibraryLoad();
                             } else {
                                 // Keep the home screen visible while the first full scan runs.
                                 loadLibraryAsync(false);
@@ -633,6 +647,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override protected void onPause() {
         // Keep the MediaStore observer alive while the activity remains in the background.
+        if (player != null && playerPrepared) persistCurrentTrackPosition(player, safePosition(), safeDuration());
         seekDirection = 0; handler.removeCallbacks(heldSeekRunnable); super.onPause();
     }
 
@@ -658,7 +673,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override public void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_IMPORT_PLAYLIST && resultCode == RESULT_OK && data != null && data.getData() != null) importPlaylistFile(data.getData());
+        if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+            if (requestCode == REQUEST_IMPORT_PLAYLIST) importPlaylistFile(data.getData());
+            else if (requestCode == REQUEST_EXPORT_BACKUP) exportBackup(data.getData());
+            else if (requestCode == REQUEST_IMPORT_BACKUP) importBackup(data.getData());
+        }
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
@@ -701,7 +720,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                 .putString(LIBRARY_CACHE_KEY, cacheJson).apply();
                         loading = false;
-                        if (showingNowPlaying && currentSong != null) renderNowPlaying(); else renderBrowser();
+                        renderAfterLibraryLoad();
                         if (showLoading && loadedSongs.size() == 0) {
                             Toast.makeText(MainActivity.this,
                                     "לא נמצאו שירים במכשיר", Toast.LENGTH_LONG).show();
@@ -1068,6 +1087,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             Song updated = byId.get(oldCurrent.id);
             if (updated == null) { releasePlayer(); currentSong = null; queue.clear(); queueIndex = -1; }
             else currentSong = updated;
+        } else {
+            long savedSongId = getSharedPreferences(PREFS, MODE_PRIVATE).getLong(LAST_SONG_ID_KEY, -1L);
+            currentSong = byId.get(savedSongId);
         }
         cancelPreloadedPlayer();
         ArrayList<Song> updatedQueue = new ArrayList<Song>(); int newIndex = -1;
@@ -1108,6 +1130,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void renderHomeScreen() {
+        showingSettings = false;
         showingNowPlaying = false;
         tabsScroll = null;
         tabsRow = null;
@@ -1151,10 +1174,116 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); } });
         addHomeRow(page, "פלייליסטים", "", customPlaylists.size() + " רשימות אישיות", "☰", compact, compactRowHeight,
                 new Runnable() { @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); } });
-        addNightModeRow(page);
 
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
+    }
+
+
+    private void renderAfterLibraryLoad() {
+        if (launchRestorePending) { launchRestorePending = false; if (currentSong != null) { activeTab = TAB_NOW_PLAYING; renderNowPlaying(); return; } }
+        if (showingSettings) renderSettings(); else if (showingNowPlaying && currentSong != null) renderNowPlaying(); else renderBrowser();
+    }
+    private void renderSettings() {
+        showingSettings = true; showingNowPlaying = false;
+        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(COLOR_BG);
+        TextView heading = text("הגדרות", 20, COLOR_TEXT, true); heading.setPadding(dp(16), 0, dp(16), 0);
+        root.addView(heading, new LinearLayout.LayoutParams(-1, dp(48)));
+        ScrollView scroll = new ScrollView(this); LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL); page.setPadding(dp(14), dp(8), dp(14), dp(12));
+        addNightModeRow(page);
+        addSettingsActionRow(page, "סריקה מחדש של הספרייה", "עדכון רשימת השירים ותגיות הקבצים", new Runnable() { @Override public void run() { loadLibraryAsync(); } });
+        addSettingsActionRow(page, voiceClarityEnabled ? "ביטול שיפור בהירות הדיבור" : "שיפור בהירות הדיבור", "איזון תדרים קל, ללא מודלים כבדים", new Runnable() {
+            @Override public void run() {
+                voiceClarityEnabled = !voiceClarityEnabled;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(VOICE_CLARITY_KEY, voiceClarityEnabled).apply();
+                if (player != null && playerPrepared) applyVoiceClarityEffect(player);
+                renderSettings();
+            }
+        });
+        addSettingsActionRow(page, "ייצוא גיבוי", "דירוגים, היסטוריית השמעות, פלייליסטים והגדרות", new Runnable() { @Override public void run() { launchBackupExport(); } });
+        addSettingsActionRow(page, "ייבוא גיבוי", "שחזור נתוני הנגן מקובץ גיבוי", new Runnable() { @Override public void run() { launchBackupImport(); } });
+        scroll.addView(page); root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f)); setContentView(root);
+    }
+    private void addSettingsActionRow(LinearLayout page, String heading, String subtitle, final Runnable action) {
+        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL); row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(7), dp(14), dp(7)); row.setBackgroundDrawable(createRowSelector()); row.setFocusable(true); row.setClickable(true);
+        row.addView(text(heading, 16, COLOR_TEXT, true), new LinearLayout.LayoutParams(-1, dp(25)));
+        row.addView(text(subtitle, 12, COLOR_SUB, false), new LinearLayout.LayoutParams(-1, dp(20)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(60)); params.bottomMargin = dp(7); page.addView(row, params);
+        row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
+    }
+    private void launchBackupExport() {
+        try { Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/json"); i.putExtra(Intent.EXTRA_TITLE, "NaganMusic44-backup.json"); startActivityForResult(i, REQUEST_EXPORT_BACKUP); }
+        catch (Exception e) { Toast.makeText(this, "לא ניתן לפתוח שמירת קובץ במכשיר", Toast.LENGTH_LONG).show(); }
+    }
+    private void launchBackupImport() {
+        try { Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/json"); startActivityForResult(i, REQUEST_IMPORT_BACKUP); }
+        catch (Exception e) { Toast.makeText(this, "לא ניתן לפתוח בחירת קובץ במכשיר", Toast.LENGTH_LONG).show(); }
+    }
+    private void exportBackup(Uri uri) {
+        try {
+            JSONObject backup = new JSONObject(); backup.put("format", "nagan44-backup"); backup.put("formatVersion", 1);
+            JSONObject values = new JSONObject(); Map<String, ?> all = getSharedPreferences(PREFS, MODE_PRIVATE).getAll();
+            for (Map.Entry<String, ?> e : all.entrySet()) {
+                Object v = e.getValue(); JSONObject item = new JSONObject();
+                if (v instanceof String) { item.put("type","string"); item.put("value",v); }
+                else if (v instanceof Integer) { item.put("type","int"); item.put("value",v); }
+                else if (v instanceof Long) { item.put("type","long"); item.put("value",v); }
+                else if (v instanceof Boolean) { item.put("type","boolean"); item.put("value",v); }
+                else if (v instanceof Float) { item.put("type","float"); item.put("value",v); }
+                else if (v instanceof java.util.Set) { item.put("type","set"); JSONArray a=new JSONArray(); for(Object x:(java.util.Set<?>)v)a.put(String.valueOf(x)); item.put("value",a); }
+                else continue;
+                values.put(e.getKey(),item);
+            }
+            backup.put("preferences",values); OutputStream out=getContentResolver().openOutputStream(uri); if(out==null)throw new IOException("No output");
+            out.write(backup.toString().getBytes("UTF-8")); out.close(); Toast.makeText(this,"הגיבוי נשמר בהצלחה",Toast.LENGTH_LONG).show();
+        } catch(Exception e) { Log.e(TAG,"Backup export failed",e); Toast.makeText(this,"שמירת הגיבוי נכשלה",Toast.LENGTH_LONG).show(); }
+    }
+    private void importBackup(Uri uri) {
+        try {
+            InputStream in=getContentResolver().openInputStream(uri); if(in==null)throw new IOException("No input");
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n; while((n=in.read(buf))!=-1)bytes.write(buf,0,n); in.close();
+            JSONObject backup=new JSONObject(new String(bytes.toByteArray(),"UTF-8"));
+            if(!"nagan44-backup".equals(backup.optString("format","")))throw new JSONException("Invalid backup");
+            JSONObject values=backup.getJSONObject("preferences"); releasePlayer();
+            android.content.SharedPreferences.Editor ed=getSharedPreferences(PREFS,MODE_PRIVATE).edit(); ed.clear();
+            java.util.Iterator<String> it=values.keys();
+            while(it.hasNext()){
+                String k=it.next(); JSONObject item=values.getJSONObject(k); String type=item.optString("type",""); Object v=item.opt("value");
+                if("string".equals(type))ed.putString(k,String.valueOf(v));
+                else if("int".equals(type))ed.putInt(k,((Number)v).intValue());
+                else if("long".equals(type))ed.putLong(k,((Number)v).longValue());
+                else if("boolean".equals(type))ed.putBoolean(k,(Boolean)v);
+                else if("float".equals(type))ed.putFloat(k,((Number)v).floatValue());
+                else if("set".equals(type)){HashSet<String> set=new HashSet<String>();JSONArray a=(JSONArray)v;for(int x=0;x<a.length();x++)set.add(a.getString(x));ed.putStringSet(k,set);}
+            }
+            if(!ed.commit())throw new IOException("Preferences write failed");
+            currentSong=null;queue.clear();queueIndex=-1;loadUserPlaylists();
+            nightMode=getSharedPreferences(PREFS,MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY,false);
+            voiceClarityEnabled=getSharedPreferences(PREFS,MODE_PRIVATE).getBoolean(VOICE_CLARITY_KEY,false);
+            applyThemePalette();reconcileLibrary(readLibraryCache());Toast.makeText(this,"הגיבוי שוחזר. מומלץ לבצע סריקה מחדש של הספרייה.",Toast.LENGTH_LONG).show();renderSettings();
+        } catch(Exception e){Log.e(TAG,"Backup import failed",e);Toast.makeText(this,"ייבוא הגיבוי נכשל או שהקובץ אינו תקין",Toast.LENGTH_LONG).show();}
+    }
+    private void applyVoiceClarityEffect(MediaPlayer target) {
+        releaseVoiceClarityEffect(); if(!voiceClarityEnabled||target==null)return;
+        try {
+            Equalizer eq=new Equalizer(0,target.getAudioSessionId());voiceEqualizer=eq;short[] range=eq.getBandLevelRange();short bands=eq.getNumberOfBands();
+            for(short b=0;b<bands;b++){int hz=eq.getCenterFreq(b)/1000;int v=hz<250?-350:(hz>=900&&hz<=4000?250:(hz<=8000?75:0));eq.setBandLevel(b,(short)Math.max(range[0],Math.min(range[1],v)));}
+            eq.setEnabled(true);
+        }catch(Exception e){Log.w(TAG,"Voice clarity unavailable",e);releaseVoiceClarityEffect();}
+    }
+    private void releaseVoiceClarityEffect(){if(voiceEqualizer==null)return;try{voiceEqualizer.setEnabled(false);}catch(Exception ignored){}try{voiceEqualizer.release();}catch(Exception ignored){}voiceEqualizer=null;}
+    private String resumePositionKey(Song song){return "resume_position_"+(song==null?-1L:song.id);}
+    private int getSavedResumePosition(Song song,int duration){
+        if(song==null||duration<LONG_TRACK_RESUME_THRESHOLD_MS)return 0;String k=resumePositionKey(song);int p=getSharedPreferences(PREFS,MODE_PRIVATE).getInt(k,0);
+        if(p<5000||p>=duration-20000){getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove(k).apply();return 0;}return p;
+    }
+    private void clearSavedResumePosition(Song song){if(song!=null)getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove(resumePositionKey(song)).apply();}
+    private void persistCurrentTrackPosition(MediaPlayer target,int position,int duration){
+        if(target==null||target!=player||!playerPrepared||currentSong==null)return;
+        android.content.SharedPreferences.Editor ed=getSharedPreferences(PREFS,MODE_PRIVATE).edit();ed.putLong(LAST_SONG_ID_KEY,currentSong.id);
+        if(duration<LONG_TRACK_RESUME_THRESHOLD_MS||position<5000||position>=duration-20000)ed.remove(resumePositionKey(currentSong));else ed.putInt(resumePositionKey(currentSong),position);ed.apply();
     }
 
     private void addNightModeRow(LinearLayout page) {
@@ -1173,7 +1302,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putBoolean(NIGHT_MODE_KEY, nightMode).apply();
                 applyThemePalette();
-                if (showingNowPlaying && activeTab == TAB_NOW_PLAYING) renderNowPlaying();
+                if (showingSettings) renderSettings();
+                else if (showingNowPlaying && activeTab == TAB_NOW_PLAYING) renderNowPlaying();
                 else renderBrowser();
             }
         });
@@ -1276,6 +1406,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void renderBrowser() {
+        showingSettings = false;
         if (detailLevel == 0) { renderHomeScreen(); return; }
         if (activeTab == TAB_NOW_PLAYING) { renderNowPlaying(); return; }
         showingNowPlaying = false;
@@ -1516,8 +1647,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         } else if (activeTab == TAB_MIXES) {
             addMoodEntries(visibleEntries);
         } else {
-            visibleEntries.add(Entry.action("יצירת רשימת השמעה", "יצירת פלייליסט חדש באפליקציה", 1));
-            visibleEntries.add(Entry.action("ייבוא רשימת השמעה", "טעינת קובץ M3U או PLS מהמכשיר", 2));
             for (int i = 0; i < customPlaylists.size(); i++) {
                 UserPlaylist playlist = customPlaylists.get(i);
                 visibleEntries.add(Entry.playlist(playlist.name, playlist.songIds.size() + " שירים", CUSTOM_PLAYLIST_BASE + i));
@@ -1991,77 +2120,42 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
      * Artist and folder names are intentionally not used as fallbacks.
      */
     private ArrayList<Song> buildYourStyleSongs(boolean randomize) {
-        // Uses each track's regular Artist tag, never the Album Artist tag.
-        // A 5-star track contributes two points and a 4-star track one point.
-        HashMap<String, Integer> artistScores = new HashMap<String, Integer>();
+        LinkedHashMap<String, ArtistMixCandidate> byArtist = new LinkedHashMap<String, ArtistMixCandidate>();
+        HashMap<String, Integer> likedCounts = new HashMap<String, Integer>();
         for (Song song : allSongs) {
-            int rating = getSongRating(song.id);
-            if (rating < MIN_HIGH_RATING) continue;
-            int points = rating == 5 ? 2 : 1;
+            HashSet<String> credited = new HashSet<String>();
             for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
                 String key = artist.trim().toLowerCase(Locale.US);
-                if (key.length() == 0 || "אמן לא ידוע".equals(key)) continue;
-                Integer oldScore = artistScores.get(key);
-                artistScores.put(key, (oldScore == null ? 0 : oldScore.intValue()) + points);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key) || !credited.add(key)) continue;
+                ArtistMixCandidate group = byArtist.get(key);
+                if (group == null) { group = new ArtistMixCandidate(key, 0); byArtist.put(key, group); }
+                group.songs.add(song);
+                if (getSongRating(song.id) >= MIN_HIGH_RATING) { Integer old = likedCounts.get(key); likedCounts.put(key, old == null ? 1 : old + 1); }
             }
         }
-
-        // Collect each eligible artist's full library, but do not return the
-        // complete collection: each opening generates a new, capped mix.
-        LinkedHashMap<String, ArtistMixCandidate> candidatesByArtist =
-                new LinkedHashMap<String, ArtistMixCandidate>();
-        for (Map.Entry<String, Integer> scoreEntry : artistScores.entrySet()) {
-            if (scoreEntry.getValue().intValue() >= YOUR_STYLE_MIN_ARTIST_SCORE) {
-                ArtistMixCandidate candidate = new ArtistMixCandidate(
-                        scoreEntry.getKey(), scoreEntry.getValue().intValue());
-                candidatesByArtist.put(scoreEntry.getKey(), candidate);
+        ArrayList<ArtistMixCandidate> candidates = new ArrayList<ArtistMixCandidate>();
+        for (ArtistMixCandidate group : byArtist.values()) {
+            int total = group.songs.size(), liked = likedCounts.containsKey(group.key) ? likedCounts.get(group.key) : 0;
+            int threshold = total < 10 ? 40 : (total <= 20 ? 30 : 20);
+            if (total > 0 && liked * 100 > total * threshold) {
+                ArtistMixCandidate eligible = new ArtistMixCandidate(group.key, liked); eligible.songs.addAll(group.songs); candidates.add(eligible);
             }
         }
-        if (candidatesByArtist.size() == 0) return new ArrayList<Song>();
-
-        for (Song song : allSongs) {
-            for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
-                String key = artist.trim().toLowerCase(Locale.US);
-                ArtistMixCandidate candidate = candidatesByArtist.get(key);
-                if (candidate != null) candidate.songs.add(song);
-            }
-        }
-
-        ArrayList<ArtistMixCandidate> candidates =
-                new ArrayList<ArtistMixCandidate>(candidatesByArtist.values());
         ArrayList<Song> selected = new ArrayList<Song>();
-
-        // Give every qualifying artist a chance to contribute one track first,
-        // so the mix does not become dominated by only one favourite artist.
-        ArrayList<ArtistMixCandidate> notYetRepresented =
-                new ArrayList<ArtistMixCandidate>(candidates);
-        while (notYetRepresented.size() > 0
-                && selected.size() < YOUR_STYLE_MAX_SONGS) {
-            removeEmptyArtistCandidates(notYetRepresented);
-            if (notYetRepresented.size() == 0) break;
-            ArtistMixCandidate artist = chooseWeightedArtist(notYetRepresented);
-            notYetRepresented.remove(artist);
-            Song song = takeRandomArtistSong(artist, candidates);
-            if (song != null) selected.add(song);
+        ArrayList<ArtistMixCandidate> firstPicks = new ArrayList<ArtistMixCandidate>(candidates);
+        while (firstPicks.size() > 0 && selected.size() < YOUR_STYLE_MAX_SONGS) {
+            removeEmptyArtistCandidates(firstPicks); if (firstPicks.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(firstPicks); if (artist == null) break;
+            firstPicks.remove(artist); Song song = takeRandomArtistSong(artist, candidates); if (song != null) selected.add(song);
         }
-
-        // Fill the remaining slots with weighted random picks. Artists with
-        // more highly-rated tracks have a higher chance of contributing more.
         while (selected.size() < YOUR_STYLE_MAX_SONGS) {
-            removeEmptyArtistCandidates(candidates);
-            if (candidates.size() == 0) break;
-            ArtistMixCandidate artist = chooseWeightedArtist(candidates);
-            Song song = takeRandomArtistSong(artist, candidates);
-            if (song != null) selected.add(song);
+            removeEmptyArtistCandidates(candidates); if (candidates.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(candidates); if (artist == null) break;
+            Song song = takeRandomArtistSong(artist, candidates); if (song != null) selected.add(song);
         }
-
-        if (!randomize && selected.size() > 1) {
-            Collections.sort(selected, new Comparator<Song>() {
-                @Override public int compare(Song a, Song b) {
-                    return STRING_SORT.compare(a.title, b.title);
-                }
-            });
-        }
+        if (!randomize && selected.size() > 1) Collections.sort(selected, new Comparator<Song>() {
+            @Override public int compare(Song a, Song b) { return STRING_SORT.compare(a.title, b.title); }
+        });
         return selected;
     }
 
@@ -2233,7 +2327,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         if (firstSong != null) playlist.songIds.add(firstSong.id);
                         customPlaylists.add(playlist); browserEntriesCache.remove(TAB_PLAYLISTS); saveUserPlaylists();
                         Toast.makeText(MainActivity.this, "רשימת ההשמעה נוצרה", Toast.LENGTH_SHORT).show();
-                        if (activeTab == TAB_PLAYLISTS && detailLevel == 0) renderBrowser();
+                        if (activeTab == TAB_PLAYLISTS && detailLevel == 1) renderBrowser();
                     }
                 }).show();
     }
@@ -2528,7 +2622,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER_HORIZONTAL);
-        content.setPadding(dp(20), dp(20), dp(20), 0);
+        content.setPadding(dp(12), dp(20), dp(12), 0);
 
         FrameLayout artHolder = new FrameLayout(this);
         nowArt = new RoundImageView(this);
@@ -2556,7 +2650,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         timeline.setOrientation(LinearLayout.HORIZONTAL);
         if (Build.VERSION.SDK_INT >= 17) timeline.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         timeline.setGravity(Gravity.CENTER_VERTICAL);
-        timeline.setPadding(dp(4), 0, dp(4), 0);
+        timeline.setPadding(0, 0, 0, 0);
         elapsedText = text(formatTime(player == null ? 0 : safePosition()), 11, COLOR_TEXT, false);
         elapsedText.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
         durationText = text(formatTime(currentSong == null ? 0 : currentSong.duration), 11, COLOR_TEXT, false);
@@ -2567,11 +2661,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         seekBar.setMax(currentSong == null ? 1 : (int)Math.max(1, currentSong.duration));
         seekBar.setProgress(player != null ? safePosition() : 0);
         // Extra horizontal room keeps the round thumb fully visible at 0:00 and at the end.
-        seekBar.setPadding(dp(13), dp(7), dp(13), dp(7));
+        seekBar.setPadding(dp(7), dp(7), dp(7), dp(7));
         seekBar.setMinimumHeight(dp(36));
         if (Build.VERSION.SDK_INT >= 17) seekBar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         seekBar.setThumb(createTimelineThumb());
-        seekBar.setThumbOffset(dp(5));
+        seekBar.setThumbOffset(dp(7));
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) { }
             @Override public void onStartTrackingTouch(SeekBar bar) { userSeeking = true; }
@@ -2583,9 +2677,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
             }
         });
-        timeline.addView(elapsedText, new LinearLayout.LayoutParams(dp(52), dp(34)));
+        timeline.addView(elapsedText, new LinearLayout.LayoutParams(dp(46), dp(34)));
         timeline.addView(seekBar, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        timeline.addView(durationText, new LinearLayout.LayoutParams(dp(52), dp(34)));
+        timeline.addView(durationText, new LinearLayout.LayoutParams(dp(46), dp(34)));
         updateSeekBarTimeline(safePosition(), safeDuration());
         LinearLayout.LayoutParams timelineParams = new LinearLayout.LayoutParams(-1, dp(50));
         timelineParams.topMargin = dp(2);
@@ -2603,7 +2697,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             @Override public void run() { playPrevious(); }
         });
         LinearLayout.LayoutParams sideParams = new LinearLayout.LayoutParams(dp(42), dp(42));
-        sideParams.rightMargin = dp(34);
+        sideParams.rightMargin = dp(28);
         controls.addView(previous, sideParams);
 
         nowPlayButton = new TransportButton(this, TransportButton.TYPE_PLAY);
@@ -2622,7 +2716,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             @Override public void run() { playNext(true); }
         });
         LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(dp(42), dp(42));
-        nextParams.leftMargin = dp(24);
+        nextParams.leftMargin = dp(28);
         controls.addView(next, nextParams);
 
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
@@ -3618,6 +3712,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (queueIndex < 0 || queueIndex >= queue.size()) return;
         releasePlayer();
         currentSong = queue.get(queueIndex);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(LAST_SONG_ID_KEY, currentSong.id).apply();
+        lastResumeSaveRealtime = 0L;
         updateRemoteMetadata(null);
         final MediaPlayer newPlayer = createMediaPlayerSafely("track " + currentSong.id);
         if (newPlayer == null) {
@@ -3984,6 +4080,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (mp == null || mp != player) return;
         playerPrepared = true;
         resetListenTracker();
+        applyVoiceClarityEffect(mp);
+        final int resumePosition = getSavedResumePosition(currentSong, safeDuration());
+        if (resumePosition > 0) { try { mp.seekTo(resumePosition); } catch (Exception ignored) { } }
         // Some Android 4.4 vendor builds report focus failures spuriously;
         // attempt the normal request without blocking the actual MediaPlayer start.
         requestPlaybackAudioFocus();
@@ -3996,10 +4095,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             skipFailedTrack("start", error);
             return;
         }
-        if (elapsedText != null) elapsedText.setText("0:00");
+        if (elapsedText != null) elapsedText.setText(formatTime(resumePosition));
         int duration = safeDuration();
         if (durationText != null) durationText.setText(formatTime(duration));
-        if (seekBar != null) updateSeekBarTimeline(0, duration);
+        if (seekBar != null) updateSeekBarTimeline(resumePosition, duration);
         updatePlayerButtons();
     }
 
@@ -4012,6 +4111,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             return;
         }
         if (mp != player) return;
+        clearSavedResumePosition(currentSong);
         if (crossfadeActive && nextPlayerPrepared) {
             finishCrossfade();
             return;
@@ -4037,7 +4137,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void playNext(boolean manual) {
-        if (queue.size() == 0) return;
+        if (queue.size() == 0) {
+            int index = -1; if (currentSong != null) for (int i = 0; i < allSongs.size(); i++) if (allSongs.get(i).id == currentSong.id) { index = i; break; }
+            int next = index + 1; if (next >= allSongs.size()) next = repeatMode == 1 ? 0 : -1; if (next >= 0) startTrack(allSongs, next); return;
+        }
         if (nextPlayer != null && nextPlayerPrepared && nextQueueIndex >= 0) {
             boolean alreadyStarted = crossfadeActive;
             promotePreloadedPlayer(alreadyStarted);
@@ -4057,10 +4160,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void playPrevious() {
-        if (queue.size() == 0) return;
+        if (queue.size() == 0) {
+            int index = -1; if (currentSong != null) for (int i = 0; i < allSongs.size(); i++) if (allSongs.get(i).id == currentSong.id) { index = i; break; }
+            int previous = index - 1; if (previous < 0) previous = allSongs.size() - 1; if (previous >= 0 && previous < allSongs.size()) startTrack(allSongs, previous); return;
+        }
         if (player != null && safePosition() > 3000) {
             cancelCrossfadeForSeek();
-            try { player.seekTo(0); return; } catch (Exception ignored) { }
+            try { player.seekTo(0); clearSavedResumePosition(currentSong); return; } catch (Exception ignored) { }
         }
         queueIndex = queueIndex <= 0 ? queue.size() - 1 : queueIndex - 1;
         startCurrentTrack();
@@ -4128,8 +4234,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void togglePlayback() {
         if (player == null) {
-            if (currentSong != null && queueIndex >= 0) startCurrentTrack();
-            else if (allSongs.size() > 0) startTrack(allSongs, 0);
+            if (currentSong != null) {
+                int restoreIndex = -1; for (int i = 0; i < allSongs.size(); i++) if (allSongs.get(i).id == currentSong.id) { restoreIndex = i; break; }
+                if (restoreIndex >= 0) startTrack(allSongs, restoreIndex); else if (queueIndex >= 0) startCurrentTrack();
+            } else if (allSongs.size() > 0) startTrack(allSongs, 0);
             return;
         }
         try {
@@ -4176,6 +4284,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void releasePlayer() {
+        if (player != null && playerPrepared) persistCurrentTrackPosition(player, safePosition(), safeDuration());
+        releaseVoiceClarityEffect();
         playbackGeneration++;
         cancelPreloadedPlayer();
         playerPrepared = false;
@@ -4229,6 +4339,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override public void onBackPressed() {
+        if (showingSettings) { showingSettings = false; renderBrowser(); return; }
         if (showingNowPlaying) {
             showingNowPlaying = false; activeTab = lastContentTab; renderBrowser(); return;
         }
@@ -4246,6 +4357,36 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (showingNowPlaying && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT) playPrevious(); else playNext(true);
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_SOFT_LEFT || code == KeyEvent.KEYCODE_MENU) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (!softLeftKeyConsumed && event.getRepeatCount() == 0) {
+                    softLeftKeyConsumed = true;
+                    if (showingSettings) { showingSettings = false; renderBrowser(); }
+                    else if (!showingNowPlaying && detailLevel == 0) renderSettings();
+                    else if (!showingNowPlaying && activeTab == TAB_PLAYLISTS && detailLevel == 1) {
+                        new AlertDialog.Builder(this).setTitle("פלייליסטים")
+                            .setItems(new String[]{"יצירת פלייליסט חדש", "ייבוא רשימת השמעה"}, new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface dialog, int which) {
+                                    if (which == 0) promptCreatePlaylist(null); else launchPlaylistPicker();
+                                }
+                            }).show();
+                    }
+                }
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP) { softLeftKeyConsumed = false; return true; }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
