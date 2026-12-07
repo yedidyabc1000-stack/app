@@ -272,6 +272,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private ListView listView;
     private LinearLayout miniPlayer;
     private ImageView miniArtwork;
+    private FrameLayout browserBannerView;
+    private Song browserBannerSong;
+    private String browserBannerKind;
+    private int browserBannerRequestToken = 0;
+    private final java.util.Set<Long> thumbnailRequests =
+            Collections.synchronizedSet(new HashSet<Long>());
     private ScrollView homeScrollView;
     private int homeScrollPosition = 0;
     private Bitmap currentBlurredArtwork;
@@ -1208,16 +1214,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         header.setOrientation(LinearLayout.VERTICAL);
         header.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
         header.setPadding(dp(3), 0, dp(3), dp(8));
-        TextView brand = text("NAGAN MUSIC", 12, COLOR_ACCENT, true);
-        brand.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        header.addView(brand, new LinearLayout.LayoutParams(-1, dp(20)));
         TextView heading = text("המוזיקה שלך", 23, COLOR_TEXT, true);
         heading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        header.addView(heading, new LinearLayout.LayoutParams(-1, dp(34)));
-        TextView subheading = text("כל מה שאתה אוהב, במקום אחד", 12, COLOR_SUB, false);
-        subheading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        header.addView(subheading, new LinearLayout.LayoutParams(-1, dp(20)));
-        page.addView(header, new LinearLayout.LayoutParams(-1, dp(76)));
+        header.addView(heading, new LinearLayout.LayoutParams(-1, dp(40)));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
 
         if (currentSong != null) {
             addHomeHeroCard(page, currentSong);
@@ -1799,19 +1799,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
 
     private void addHomeSectionTitle(LinearLayout page, String title, String subtitle) {
-        LinearLayout heading = new LinearLayout(this);
-        heading.setOrientation(LinearLayout.VERTICAL);
-        heading.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        heading.setPadding(dp(2), dp(9), dp(2), dp(5));
         TextView name = text(title, 17, COLOR_TEXT, true);
         name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        heading.addView(name, new LinearLayout.LayoutParams(-1, dp(25)));
-        if (subtitle != null && subtitle.length() > 0) {
-            TextView detail = text(subtitle, 11, COLOR_SUB, false);
-            detail.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            heading.addView(detail, new LinearLayout.LayoutParams(-1, dp(18)));
-        }
-        page.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        name.setPadding(dp(2), dp(7), dp(2), dp(3));
+        page.addView(name, new LinearLayout.LayoutParams(-1, dp(31)));
     }
 
     private void addHomeHeroCard(LinearLayout page, final Song song) {
@@ -1843,9 +1834,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         TextView artist = text(song.artist, 12, 0xffd7e5fa, false);
         artist.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         labels.addView(artist, new LinearLayout.LayoutParams(-1, dp(20)));
-        TextView action = text("פתיחת הנגן  ‹", 11, 0xffa9c9ff, true);
-        action.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        labels.addView(action, new LinearLayout.LayoutParams(-1, dp(19)));
         hero.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
 
         hero.setOnFocusChangeListener(new View.OnFocusChangeListener() {
@@ -1888,8 +1876,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         card.setFocusable(true);
         card.setClickable(true);
 
-        TextView icon = text(symbol, 24, 0xffffffff, true);
-        icon.setGravity(Gravity.CENTER);
+        HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
         icon.setBackgroundDrawable(roundRect(0x2affffff, 13));
         card.addView(icon, new LinearLayout.LayoutParams(dp(43), dp(43)));
 
@@ -1900,9 +1887,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         TextView name = text(title, 15, 0xffffffff, true);
         name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         labels.addView(name, new LinearLayout.LayoutParams(-1, dp(22)));
-        TextView detail = text(subtitle, 11, 0xffe0e9f6, false);
-        detail.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        labels.addView(detail, new LinearLayout.LayoutParams(-1, dp(19)));
         card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView arrow = text("‹", 22, 0xffffffff, true);
         arrow.setGravity(Gravity.CENTER);
@@ -2071,21 +2055,23 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void loadThumbnailAsync(final Song song, final ImageView target) {
-        if (song == null || target == null || artworkExecutor.isShutdown()) return;
-        target.setTag(Long.valueOf(song.id));
+        if (song == null || artworkExecutor.isShutdown()) return;
+        if (target != null) target.setTag(Long.valueOf(song.id));
         Bitmap cached = thumbnailCache.get(song.id);
         if (cached != null && !cached.isRecycled()) {
-            target.setImageBitmap(cached);
+            if (target != null) target.setImageBitmap(cached);
             return;
         }
-        target.setImageResource(R.drawable.albumart_mp_unknown_new);
+        if (target != null) target.setImageResource(R.drawable.albumart_mp_unknown_new);
+        synchronized (thumbnailRequests) {
+            if (!thumbnailRequests.add(Long.valueOf(song.id))) return;
+        }
         try {
             artworkExecutor.submit(new Runnable() {
                 @Override public void run() {
-                    Bitmap source = null;
                     Bitmap thumbnail = null;
                     try {
-                        source = loadArtwork(song);
+                        Bitmap source = loadArtwork(song);
                         if (source != null && !source.isRecycled()) {
                             int maxSide = 144;
                             float scale = Math.min(1f, maxSide /
@@ -2095,18 +2081,20 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                                 int height = Math.max(1, Math.round(source.getHeight() * scale));
                                 thumbnail = Bitmap.createScaledBitmap(source, width, height, true);
                             } else thumbnail = source;
-                            if (thumbnail != null && !thumbnail.isRecycled()) {
-                                thumbnailCache.put(song.id, thumbnail);
-                            }
+                            if (thumbnail != null && !thumbnail.isRecycled()) thumbnailCache.put(song.id, thumbnail);
                         }
                     } catch (RuntimeException error) {
                         Log.w(TAG, "Could not create a library thumbnail for " + song.id, error);
                     } catch (OutOfMemoryError memoryError) {
                         Log.w(TAG, "Not enough memory for a library thumbnail", memoryError);
                         thumbnailCache.evictAll();
+                    } finally {
+                        synchronized (thumbnailRequests) {
+                            thumbnailRequests.remove(Long.valueOf(song.id));
+                        }
                     }
                     final Bitmap result = thumbnail;
-                    if (result == null || Thread.currentThread().isInterrupted()) return;
+                    if (result == null || Thread.currentThread().isInterrupted() || target == null) return;
                     handler.post(new Runnable() {
                         @Override public void run() {
                             Object tag = target.getTag();
@@ -2120,7 +2108,22 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
             });
         } catch (RuntimeException error) {
+            synchronized (thumbnailRequests) {
+                thumbnailRequests.remove(Long.valueOf(song.id));
+            }
             Log.w(TAG, "Could not queue library thumbnail", error);
+        }
+    }
+
+    private void prefetchUpcomingThumbnails(int position) {
+        if (adapter == null || position < 0) return;
+        int end = Math.min(adapter.getCount() - 1, position + 3);
+        for (int next = position + 1; next <= end; next++) {
+            Object value = adapter.getItem(next);
+            if (value instanceof Entry) {
+                Song representative = representativeSongForEntry((Entry) value);
+                if (representative != null) loadThumbnailAsync(representative, null);
+            }
         }
     }
 
@@ -2132,6 +2135,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void openHomeCategory(int tab, String title) {
         if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+        browserBannerSong = null;
+        browserBannerKind = null;
+        browserBannerRequestToken++;
         activeTab = tab;
         detailLevel = 0;
         navigationStack.clear();
@@ -2142,7 +2148,57 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         renderBrowser();
     }
 
+
+    private void addBrowserArtworkBanner(LinearLayout container, String title, Song song) {
+        final FrameLayout banner = new FrameLayout(this);
+        browserBannerView = banner;
+        banner.setBackgroundColor(COLOR_DARK);
+        TextView overlay = text(title, 23, 0xffffffff, true);
+        overlay.setGravity(Gravity.RIGHT | Gravity.BOTTOM);
+        overlay.setPadding(dp(15), dp(10), dp(15), dp(12));
+        overlay.setShadowLayer(dp(4), 0f, dp(2), 0xdd000000);
+        overlay.setSingleLine(true);
+        overlay.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        banner.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        container.addView(banner, new LinearLayout.LayoutParams(-1, dp(91)));
+        loadBrowserBannerArtwork(song, banner);
+    }
+
+    private void loadBrowserBannerArtwork(final Song song, final FrameLayout target) {
+        if (song == null || artworkExecutor.isShutdown()) return;
+        final int token = ++browserBannerRequestToken;
+        try {
+            artworkExecutor.submit(new Runnable() {
+                @Override public void run() {
+                    Bitmap blurred = null;
+                    try {
+                        Bitmap source = loadArtwork(song);
+                        if (source != null && !source.isRecycled()) blurred = createBlurredDarkArtwork(source);
+                    } catch (RuntimeException error) {
+                        Log.w(TAG, "Could not prepare artist / album banner", error);
+                    } catch (OutOfMemoryError memoryError) {
+                        Log.w(TAG, "Not enough memory for artist / album banner", memoryError);
+                    }
+                    final Bitmap result = blurred;
+                    if (result == null || Thread.currentThread().isInterrupted()) return;
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isFinishing() && token == browserBannerRequestToken
+                                    && browserBannerView == target && target.getParent() != null) {
+                                target.setBackgroundDrawable(new DarkArtworkDrawable(result));
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not queue artist / album banner", error);
+        }
+    }
+
     private void renderBrowser() {
+        browserBannerRequestToken++;
+        browserBannerView = null;
         showingSettings = false;
         if (detailLevel == 0) { renderHomeScreen(); return; }
         if (activeTab == TAB_NOW_PLAYING) { renderNowPlaying(); return; }
@@ -2195,16 +2251,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         adapter = new BrowserAdapter(new ArrayList<Entry>(visibleEntries));
         LinearLayout browserContent = new LinearLayout(this);
         browserContent.setOrientation(LinearLayout.VERTICAL);
-        if (activeTab == TAB_ARTISTS && detailLevel == 2) {
-            TextView artistHeading = text(detailTitle, 27, COLOR_TEXT, true);
-            artistHeading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            artistHeading.setPadding(dp(18), 0, dp(18), 0);
-            artistHeading.setSingleLine(true);
-            artistHeading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams artistHeadingParams =
-                    new LinearLayout.LayoutParams(-1, dp(62));
-            artistHeadingParams.setMargins(dp(4), dp(4), dp(4), dp(2));
-            browserContent.addView(artistHeading, artistHeadingParams);
+        if (browserBannerSong != null
+                && ("artist".equals(browserBannerKind) || "album".equals(browserBannerKind))) {
+            addBrowserArtworkBanner(browserContent, detailTitle, browserBannerSong);
         }
         if (detailLevel == 1 && activeTab == TAB_SONGS) {
             final EditText search = new EditText(this);
@@ -2315,6 +2364,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             detailLevel = 0;
             navigationStack.clear();
         }
+        browserBannerSong = null;
+        browserBannerKind = null;
+        browserBannerRequestToken++;
         activeTab = tab;
         if (tab != TAB_NOW_PLAYING) lastContentTab = tab;
         selectedPosition = 0;
@@ -2673,9 +2725,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void showEntries(String title, ArrayList<Entry> entries) {
+        showEntries(title, entries, null, null);
+    }
+
+    private void showEntries(String title, ArrayList<Entry> entries, String bannerKind, Song bannerSong) {
         if (detailLevel > 0) pushBrowserNavigationState();
         detailLevel++;
         detailTitle = title;
+        browserBannerKind = bannerKind;
+        browserBannerSong = bannerSong;
         visibleEntries.clear();
         visibleEntries.addAll(entries);
         selectedPosition = 0;
@@ -2688,6 +2746,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         state.title = detailTitle;
         state.entries = new ArrayList<Entry>(visibleEntries);
         state.selectedPosition = selectedPosition;
+        state.bannerSong = browserBannerSong;
+        state.bannerKind = browserBannerKind;
         if (listView != null) {
             state.firstVisiblePosition = Math.max(0, listView.getFirstVisiblePosition());
             View firstVisible = listView.getChildAt(0);
@@ -2701,6 +2761,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (state == null) return;
         detailLevel = state.detailLevel;
         detailTitle = state.title;
+        browserBannerSong = state.bannerSong;
+        browserBannerKind = state.bannerKind;
         visibleEntries.clear();
         if (state.entries != null) visibleEntries.addAll(state.entries);
         selectedPosition = Math.max(0, state.selectedPosition);
@@ -2725,6 +2787,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         ArrayList<Entry> entries = new ArrayList<Entry>();
         for (Song s : songs) entries.add(Entry.song(s));
         showEntries(title, entries);
+    }
+
+    private void showTrackListWithBanner(String title, ArrayList<Song> songs,
+                                         String bannerKind, Song bannerSong) {
+        ArrayList<Entry> entries = new ArrayList<Entry>();
+        for (Song song : songs) entries.add(Entry.song(song));
+        showEntries(title, entries, bannerKind, bannerSong);
     }
 
     private void handleEntryClick(int position) {
@@ -2767,18 +2836,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             ArrayList<Song> artistSongs = entry.songs == null
                     ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs);
             ArrayList<AlbumGroup> albums = albumGroups(artistSongs);
+            Song artistBackdrop = artistSongs.size() > 0 ? artistSongs.get(0) : null;
             if (albums.size() > 1) {
                 ArrayList<Entry> entries = new ArrayList<Entry>();
                 for (AlbumGroup a : albums) {
                     entries.add(Entry.artistAlbum(a.title, artistLabel(a.songs), a.songs));
                 }
-                showEntries(entry.title, entries);
+                showEntries(entry.title, entries, "artist", artistBackdrop);
             } else {
-                showTrackList(entry.title, artistSongs);
+                showTrackListWithBanner(entry.title, artistSongs, "artist", artistBackdrop);
             }
         } else if (entry.type == Entry.TYPE_ALBUM || entry.type == Entry.TYPE_ARTIST_ALBUM) {
-            showTrackList(entry.title, entry.songs == null
-                    ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs));
+            ArrayList<Song> albumSongs = entry.songs == null
+                    ? new ArrayList<Song>() : new ArrayList<Song>(entry.songs);
+            Song albumBackdrop = albumSongs.size() > 0 ? albumSongs.get(0) : null;
+            showTrackListWithBanner(entry.title, albumSongs, "album", albumBackdrop);
         } else if (entry.type == Entry.TYPE_PLAYLIST) {
             ArrayList<Song> playlistSongs = songsForPlaylistEntry(entry);
             if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_FAVORITES) {
@@ -3324,15 +3396,57 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return songs == null ? new ArrayList<Song>() : songs;
     }
 
+
+    private int sampleArtworkTint(Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled() || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
+            return COLOR_BAR;
+        }
+        int stepX = Math.max(1, bitmap.getWidth() / 10);
+        int stepY = Math.max(1, bitmap.getHeight() / 10);
+        long red = 0, green = 0, blue = 0, count = 0;
+        for (int y = stepY / 2; y < bitmap.getHeight(); y += stepY) {
+            for (int x = stepX / 2; x < bitmap.getWidth(); x += stepX) {
+                int pixel = bitmap.getPixel(x, y);
+                red += (pixel >>> 16) & 255;
+                green += (pixel >>> 8) & 255;
+                blue += pixel & 255;
+                count++;
+            }
+        }
+        if (count == 0) return COLOR_BAR;
+        float[] hsv = new float[3];
+        android.graphics.Color.RGBToHSV((int)(red / count), (int)(green / count),
+                (int)(blue / count), hsv);
+        hsv[1] = Math.max(0.38f, Math.min(0.88f, hsv[1] * 1.22f));
+        hsv[2] = Math.max(0.18f, Math.min(0.43f, hsv[2] * 0.72f));
+        return android.graphics.Color.HSVToColor(hsv);
+    }
+
+    private int blendArtworkColor(int foreground, int background, float amount) {
+        float inverse = 1f - amount;
+        int r = Math.round(((foreground >>> 16) & 255) * inverse + ((background >>> 16) & 255) * amount);
+        int g = Math.round(((foreground >>> 8) & 255) * inverse + ((background >>> 8) & 255) * amount);
+        int b = Math.round((foreground & 255) * inverse + (background & 255) * amount);
+        return 0xff000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private Drawable createMiniPlayerBackground(boolean focused) {
+        int tint = sampleArtworkTint(currentBlurredArtwork);
+        int end = blendArtworkColor(tint, nightMode ? 0xff080f1b : 0xffedf3ff, 0.42f);
+        GradientDrawable background = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, new int[]{tint, end});
+        background.setCornerRadius(0f);
+        if (focused) background.setStroke(dp(1), COLOR_ACCENT);
+        return background;
+    }
+
     private LinearLayout createMiniPlayer() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         bar.setPadding(dp(9), dp(5), dp(9), dp(5));
-        bar.setBackgroundDrawable(roundedGradientSurface(COLOR_BAR,
-                nightMode ? 0xff101d34 : 0xffedf3ff,
-                nightMode ? 0xff273d61 : 0xffd5e2f8, 13));
+        bar.setBackgroundDrawable(createMiniPlayerBackground(false));
         bar.setFocusable(true);
         bar.setClickable(true);
 
@@ -3360,7 +3474,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         bar.addView(labels, new LinearLayout.LayoutParams(0, -1, 1f));
 
         miniPlay = new ImageButton(this);
-        miniPlay.setBackgroundDrawable(roundRect(COLOR_ACCENT, 22));
+        miniPlay.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         miniPlay.setImageResource(isPlaying() ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
         miniPlay.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         miniPlay.setPadding(dp(9), dp(8), dp(9), dp(8));
@@ -3373,11 +3487,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         bar.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View view, boolean focused) {
-                view.setBackgroundDrawable(focused
-                        ? roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 13)
-                        : roundedGradientSurface(COLOR_BAR,
-                                nightMode ? 0xff101d34 : 0xffedf3ff,
-                                nightMode ? 0xff273d61 : 0xffd5e2f8, 13));
+                view.setBackgroundDrawable(createMiniPlayerBackground(focused));
             }
         });
         bar.setOnClickListener(new View.OnClickListener() {
@@ -3431,25 +3541,19 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         content.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 0.05f));
 
         LinearLayout timeline = new LinearLayout(this);
-        timeline.setOrientation(LinearLayout.HORIZONTAL);
-        if (Build.VERSION.SDK_INT >= 17) timeline.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        timeline.setGravity(Gravity.CENTER_VERTICAL);
+        timeline.setOrientation(LinearLayout.VERTICAL);
         timeline.setPadding(0, 0, 0, 0);
-        elapsedText = text(formatTime(player == null ? 0 : safePosition()), 11, COLOR_TEXT, false);
-        elapsedText.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        durationText = text(formatTime(currentSong == null ? 0 : currentSong.duration), 11, COLOR_TEXT, false);
-        durationText.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
 
         seekBar = new SeekBar(this);
         seekBar.setProgressDrawable(new TimelineProgressDrawable());
         seekBar.setMax(currentSong == null ? 1 : (int)Math.max(1, currentSong.duration));
         seekBar.setProgress(player != null ? safePosition() : 0);
-        // Extra horizontal room keeps the round thumb fully visible at 0:00 and at the end.
-        seekBar.setPadding(dp(7), dp(7), dp(7), dp(7));
-        seekBar.setMinimumHeight(dp(36));
+        // Near edge-to-edge, with only a small thumb safety inset.
+        seekBar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        seekBar.setMinimumHeight(dp(34));
         if (Build.VERSION.SDK_INT >= 17) seekBar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         seekBar.setThumb(createTimelineThumb());
-        seekBar.setThumbOffset(dp(7));
+        seekBar.setThumbOffset(dp(3));
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) { }
             @Override public void onStartTrackingTouch(SeekBar bar) { userSeeking = true; }
@@ -3461,12 +3565,24 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
             }
         });
-        timeline.addView(elapsedText, new LinearLayout.LayoutParams(dp(46), dp(34)));
-        timeline.addView(seekBar, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        timeline.addView(durationText, new LinearLayout.LayoutParams(dp(46), dp(34)));
+        timeline.addView(seekBar, new LinearLayout.LayoutParams(-1, dp(34)));
+
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        if (Build.VERSION.SDK_INT >= 17) timeRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        timeRow.setGravity(Gravity.CENTER_VERTICAL);
+        timeRow.setPadding(dp(3), 0, dp(3), 0);
+        elapsedText = text(formatTime(player == null ? 0 : safePosition()), 10, COLOR_TEXT, false);
+        elapsedText.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        durationText = text(formatTime(currentSong == null ? 0 : currentSong.duration), 10, COLOR_TEXT, false);
+        durationText.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        timeRow.addView(elapsedText, new LinearLayout.LayoutParams(0, dp(15), 1f));
+        timeRow.addView(durationText, new LinearLayout.LayoutParams(0, dp(15), 1f));
+        timeline.addView(timeRow, new LinearLayout.LayoutParams(-1, dp(16)));
+
         updateSeekBarTimeline(safePosition(), safeDuration());
         LinearLayout.LayoutParams timelineParams = new LinearLayout.LayoutParams(-1, dp(50));
-        timelineParams.topMargin = dp(2);
+        timelineParams.topMargin = dp(1);
         content.addView(timeline, timelineParams);
 
         LinearLayout controls = new LinearLayout(this);
@@ -3487,7 +3603,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         nowPlayButton = new TransportButton(this, TransportButton.TYPE_PLAY);
         nowPlayButton.setPlaying(isPlaying());
         nowPlayButton.setContentDescription("הפעל או השהה");
-        nowPlayButton.setBackgroundDrawable(modernPlayBackground());
+        nowPlayButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         nowPlayButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { togglePlayback(); }
         });
@@ -4024,7 +4140,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             nowPlayingRoot.setBackgroundDrawable(new DarkArtworkDrawable(blurredArtwork));
         }
         if (miniPlayer != null) {
-            miniPlayer.setBackgroundDrawable(new DarkArtworkDrawable(blurredArtwork));
+            miniPlayer.setBackgroundDrawable(createMiniPlayerBackground(false));
         }
         View holder = (View) target.getParent();
         holder.setBackgroundColor(android.graphics.Color.TRANSPARENT);
@@ -5151,6 +5267,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (detailLevel > 0) {
             detailLevel = 0;
             detailTitle = "";
+            browserBannerSong = null;
+            browserBannerKind = null;
+            browserBannerRequestToken++;
             navigationStack.clear();
             selectedPosition = 0;
             renderBrowser();
@@ -5345,6 +5464,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             cover.setImageResource(R.drawable.albumart_mp_unknown_new);
             if (representative != null) loadThumbnailAsync(representative, cover);
             else cover.setTag(null);
+            prefetchUpcomingThumbnails(position);
 
             row.setSelected(position == selectedPosition);
             return row;
@@ -5434,6 +5554,82 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     /** Crisp, scalable transport icons drawn locally for reliable Android 4.4 rendering. */
+
+    private String homeIconKind(String title) {
+        if (title == null) return "music";
+        if (title.contains("שירים")) return "songs";
+        if (title.contains("אמנים") || title.contains("אמן")) return "artist";
+        if (title.contains("אלבומים") || title.contains("אלבום")) return "album";
+        if (title.contains("פלייליסט")) return "playlist";
+        if (title.contains("מיקס")) return "mix";
+        return "style";
+    }
+
+    private class HomeCategoryIcon extends View {
+        private final String kind;
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        HomeCategoryIcon(Context context, String kind) {
+            super(context);
+            this.kind = kind == null ? "music" : kind;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float u = Math.min(getWidth(), getHeight()) / 44f;
+            iconPaint.setColor(0xfff4f8ff);
+            iconPaint.setStyle(Paint.Style.STROKE);
+            iconPaint.setStrokeWidth(dp(1.7f));
+            iconPaint.setStrokeCap(Paint.Cap.ROUND);
+            iconPaint.setStrokeJoin(Paint.Join.ROUND);
+            if ("artist".equals(kind)) {
+                canvas.drawCircle(cx, cy - 6f * u, 5.2f * u, iconPaint);
+                canvas.drawArc(new RectF(cx - 12f * u, cy - 1f * u,
+                        cx + 12f * u, cy + 15f * u), 190f, 160f, false, iconPaint);
+            } else if ("album".equals(kind)) {
+                canvas.drawRoundRect(new RectF(cx - 9f * u, cy - 12f * u,
+                        cx + 10f * u, cy + 10f * u), 2.5f * u, 2.5f * u, iconPaint);
+                canvas.drawRoundRect(new RectF(cx - 13f * u, cy - 8f * u,
+                        cx + 6f * u, cy + 14f * u), 2.5f * u, 2.5f * u, iconPaint);
+                canvas.drawCircle(cx - 3.5f * u, cy + 3f * u, 2.4f * u, iconPaint);
+            } else if ("playlist".equals(kind)) {
+                for (int i = 0; i < 3; i++) {
+                    float y = cy - 9f * u + i * 9f * u;
+                    canvas.drawCircle(cx - 11f * u, y, 1.4f * u, iconPaint);
+                    canvas.drawLine(cx - 5f * u, y, cx + 12f * u, y, iconPaint);
+                }
+            } else if ("mix".equals(kind)) {
+                Path star = new Path();
+                star.moveTo(cx, cy - 14f * u);
+                star.lineTo(cx + 3.6f * u, cy - 3.6f * u);
+                star.lineTo(cx + 14f * u, cy);
+                star.lineTo(cx + 3.6f * u, cy + 3.6f * u);
+                star.lineTo(cx, cy + 14f * u);
+                star.lineTo(cx - 3.6f * u, cy + 3.6f * u);
+                star.lineTo(cx - 14f * u, cy);
+                star.lineTo(cx - 3.6f * u, cy - 3.6f * u);
+                star.close();
+                canvas.drawPath(star, iconPaint);
+            } else if ("style".equals(kind)) {
+                float[] heights = new float[]{10f, 19f, 14f, 22f};
+                for (int i = 0; i < heights.length; i++) {
+                    float x = cx - 11f * u + i * 7.3f * u;
+                    float h = heights[i] * u;
+                    canvas.drawRoundRect(new RectF(x, cy - h / 2f, x + 3f * u, cy + h / 2f),
+                            1.5f * u, 1.5f * u, iconPaint);
+                }
+            } else {
+                canvas.drawCircle(cx - 5f * u, cy + 8f * u, 3.8f * u, iconPaint);
+                canvas.drawLine(cx - 1f * u, cy + 8f * u, cx - 1f * u, cy - 12f * u, iconPaint);
+                canvas.drawLine(cx - 1f * u, cy - 12f * u, cx + 10f * u, cy - 9f * u, iconPaint);
+                canvas.drawLine(cx + 10f * u, cy - 9f * u, cx + 10f * u, cy + 4f * u, iconPaint);
+                canvas.drawCircle(cx + 6f * u, cy + 5f * u, 3.8f * u, iconPaint);
+            }
+        }
+    }
+
     private class TransportButton extends View {
         static final int TYPE_PREVIOUS = 0;
         static final int TYPE_PLAY = 1;
@@ -5507,8 +5703,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
             float unit = Math.min(getWidth(), getHeight()) * (type == TYPE_PLAY ? 0.66f : 0.44f);
-            iconPaint.setColor(type == TYPE_PLAY
-                    ? android.graphics.Color.BLACK : android.graphics.Color.WHITE);
+            iconPaint.setColor(COLOR_TEXT);
             iconPaint.setStyle(Paint.Style.FILL);
             iconPaint.setStrokeWidth(dp(2.1f));
             iconPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -5691,6 +5886,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         String title;
         ArrayList<Entry> entries;
         int selectedPosition;
+        Song bannerSong;
+        String bannerKind;
         int firstVisiblePosition;
         int firstVisibleTop;
         boolean hasScrollPosition;
