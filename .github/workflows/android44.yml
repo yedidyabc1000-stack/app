@@ -79,6 +79,7 @@ jobs:
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
           fail_on_unmatched_files: true
+          overwrite_files: true
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

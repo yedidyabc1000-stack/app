@@ -278,6 +278,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int browserBannerRequestToken = 0;
     private final java.util.Set<Long> thumbnailRequests =
             Collections.synchronizedSet(new HashSet<Long>());
+    private final HashMap<Long, ArrayList<java.lang.ref.WeakReference<ImageView>>> thumbnailWaiters =
+            new HashMap<Long, ArrayList<java.lang.ref.WeakReference<ImageView>>>();
+    private Bitmap miniArtworkTintSource;
     private ScrollView homeScrollView;
     private int homeScrollPosition = 0;
     private Bitmap currentBlurredArtwork;
@@ -2056,20 +2059,55 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void loadThumbnailAsync(final Song song, final ImageView target) {
         if (song == null || artworkExecutor.isShutdown()) return;
-        if (target != null) target.setTag(Long.valueOf(song.id));
-        Bitmap cached = thumbnailCache.get(song.id);
+        final Long songKey = Long.valueOf(song.id);
+        if (target != null) target.setTag(songKey);
+
+        Bitmap cached = thumbnailCache.get(songKey);
         if (cached != null && !cached.isRecycled()) {
-            if (target != null) target.setImageBitmap(cached);
+            if (target != null) {
+                target.setImageBitmap(cached);
+                if (target == miniArtwork) {
+                    miniArtworkTintSource = cached;
+                    if (miniPlayer != null) miniPlayer.setBackgroundDrawable(createMiniPlayerBackground(false));
+                }
+            }
             return;
         }
         if (target != null) target.setImageResource(R.drawable.albumart_mp_unknown_new);
+
+        boolean startRequest;
+        Bitmap cachedDuringRegistration;
         synchronized (thumbnailRequests) {
-            if (!thumbnailRequests.add(Long.valueOf(song.id))) return;
+            cachedDuringRegistration = thumbnailCache.get(songKey);
+            if (cachedDuringRegistration != null && !cachedDuringRegistration.isRecycled()) {
+                startRequest = false;
+            } else {
+                if (target != null) {
+                    ArrayList<java.lang.ref.WeakReference<ImageView>> waiters = thumbnailWaiters.get(songKey);
+                    if (waiters == null) {
+                        waiters = new ArrayList<java.lang.ref.WeakReference<ImageView>>();
+                        thumbnailWaiters.put(songKey, waiters);
+                    }
+                    boolean found = false;
+                    for (java.lang.ref.WeakReference<ImageView> reference : waiters) {
+                        if (reference.get() == target) { found = true; break; }
+                    }
+                    if (!found) waiters.add(new java.lang.ref.WeakReference<ImageView>(target));
+                }
+                startRequest = thumbnailRequests.add(songKey);
+            }
         }
+        if (cachedDuringRegistration != null && !cachedDuringRegistration.isRecycled()) {
+            if (target != null) target.setImageBitmap(cachedDuringRegistration);
+            return;
+        }
+        if (!startRequest) return;
+
         try {
             artworkExecutor.submit(new Runnable() {
                 @Override public void run() {
                     Bitmap thumbnail = null;
+                    ArrayList<java.lang.ref.WeakReference<ImageView>> waitingTargets = null;
                     try {
                         Bitmap source = loadArtwork(song);
                         if (source != null && !source.isRecycled()) {
@@ -2081,7 +2119,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                                 int height = Math.max(1, Math.round(source.getHeight() * scale));
                                 thumbnail = Bitmap.createScaledBitmap(source, width, height, true);
                             } else thumbnail = source;
-                            if (thumbnail != null && !thumbnail.isRecycled()) thumbnailCache.put(song.id, thumbnail);
+                            if (thumbnail != null && !thumbnail.isRecycled()) thumbnailCache.put(songKey, thumbnail);
                         }
                     } catch (RuntimeException error) {
                         Log.w(TAG, "Could not create a library thumbnail for " + song.id, error);
@@ -2090,18 +2128,31 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         thumbnailCache.evictAll();
                     } finally {
                         synchronized (thumbnailRequests) {
-                            thumbnailRequests.remove(Long.valueOf(song.id));
+                            thumbnailRequests.remove(songKey);
+                            waitingTargets = thumbnailWaiters.remove(songKey);
                         }
                     }
+
                     final Bitmap result = thumbnail;
-                    if (result == null || Thread.currentThread().isInterrupted() || target == null) return;
+                    final ArrayList<java.lang.ref.WeakReference<ImageView>> targets = waitingTargets;
+                    if (result == null || Thread.currentThread().isInterrupted()
+                            || targets == null || targets.size() == 0) return;
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            Object tag = target.getTag();
-                            if (!isFinishing() && tag instanceof Long
-                                    && ((Long) tag).longValue() == song.id
-                                    && target.getParent() != null) {
-                                target.setImageBitmap(result);
+                            if (isFinishing()) return;
+                            for (java.lang.ref.WeakReference<ImageView> reference : targets) {
+                                ImageView imageView = reference.get();
+                                if (imageView == null) continue;
+                                Object tag = imageView.getTag();
+                                if (!(tag instanceof Long) || ((Long) tag).longValue() != song.id
+                                        || imageView.getParent() == null) continue;
+                                imageView.setImageBitmap(result);
+                                if (imageView == miniArtwork) {
+                                    miniArtworkTintSource = result;
+                                    if (miniPlayer != null) {
+                                        miniPlayer.setBackgroundDrawable(createMiniPlayerBackground(false));
+                                    }
+                                }
                             }
                         }
                     });
@@ -2109,7 +2160,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             });
         } catch (RuntimeException error) {
             synchronized (thumbnailRequests) {
-                thumbnailRequests.remove(Long.valueOf(song.id));
+                thumbnailRequests.remove(songKey);
+                thumbnailWaiters.remove(songKey);
             }
             Log.w(TAG, "Could not queue library thumbnail", error);
         }
@@ -3431,7 +3483,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private Drawable createMiniPlayerBackground(boolean focused) {
-        int tint = sampleArtworkTint(currentBlurredArtwork);
+        Bitmap tintSource = miniArtworkTintSource != null && !miniArtworkTintSource.isRecycled()
+                ? miniArtworkTintSource : currentBlurredArtwork;
+        int tint = sampleArtworkTint(tintSource);
         int end = blendArtworkColor(tint, nightMode ? 0xff080f1b : 0xffedf3ff, 0.42f);
         GradientDrawable background = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT, new int[]{tint, end});
@@ -4136,6 +4190,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (target == null || nowArt != target || currentSong == null
                 || target.getParent() == null || blurredArtwork == null) return;
         currentBlurredArtwork = blurredArtwork;
+        miniArtworkTintSource = blurredArtwork;
         if (nowPlayingRoot != null) {
             nowPlayingRoot.setBackgroundDrawable(new DarkArtworkDrawable(blurredArtwork));
         }
@@ -4526,10 +4581,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (currentSong == null) {
                 miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
                 miniArtwork.setTag(null);
+                miniArtworkTintSource = null;
+                if (miniPlayer != null) miniPlayer.setBackgroundDrawable(createMiniPlayerBackground(false));
             } else {
                 Object tag = miniArtwork.getTag();
                 if (!(tag instanceof Long) || ((Long) tag).longValue() != currentSong.id) {
                     miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+                    miniArtworkTintSource = null;
+                    if (miniPlayer != null) miniPlayer.setBackgroundDrawable(createMiniPlayerBackground(false));
                     loadThumbnailAsync(currentSong, miniArtwork);
                 }
             }
