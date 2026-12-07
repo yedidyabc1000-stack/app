@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v275-${{ github.ref }}
+  group: nagan-android44-v276-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,11 +70,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.7.5
+          tag_name: v2.7.6
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.7.5
+          name: נגן Android 4.4 – v2.7.6
           body: |
-            גרסה 2.7.5 – הסרת העיצוב הצבעוני ושיפור בהירות הדיבור, עיצוב אחיד להגדרות, שמירת השיר האחרון ללא קפיצה למסך הנגן, וגיבוי מהיר ברקע ללא מטמון ספריית המוזיקה.
+            גרסה 2.7.6 – עיצוב כהה ויוקרתי עם הדגשה ירוקה, כרטיסים ורשימות מעוגלים, שדרוג מסך ההגדרות והדגשת כפתור הניגון.
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
@@ -94,7 +94,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.7.5-debug-apk
+          name: nagan-android44-2.7.6-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

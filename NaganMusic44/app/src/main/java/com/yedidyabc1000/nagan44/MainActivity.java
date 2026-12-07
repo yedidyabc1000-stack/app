@@ -143,6 +143,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int COLOR_SUB = 0xff777777;
     private static final String PREFS = "nagan_player_stats";
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
+    private static final String GREEN_THEME_INITIALIZED_KEY = "green_dark_theme_initialized_v1";
     private static final String LIBRARY_CACHE_KEY = "library_cache_v4";
     private static final String LIBRARY_SONG_COUNT_KEY = "library_song_count";
     private static final String LIBRARY_ARTIST_COUNT_KEY = "library_artist_count";
@@ -391,7 +392,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        nightMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY, false);
+        android.content.SharedPreferences themePreferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (!themePreferences.getBoolean(GREEN_THEME_INITIALIZED_KEY, false)) {
+            nightMode = true;
+            themePreferences.edit()
+                    .putBoolean(NIGHT_MODE_KEY, true)
+                    .putBoolean(GREEN_THEME_INITIALIZED_KEY, true)
+                    .apply();
+        } else {
+            nightMode = themePreferences.getBoolean(NIGHT_MODE_KEY, true);
+        }
         cachedSongCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_SONG_COUNT_KEY, -1);
         cachedArtistCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
         cachedAlbumCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
@@ -1121,12 +1131,25 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return value.trim();
     }
 
+    private GradientDrawable roundedSurface(int fillColor, int strokeColor, int radiusDp) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setColor(fillColor);
+        drawable.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) drawable.setStroke(dp(1), strokeColor);
+        return drawable;
+    }
+
     private StateListDrawable createRowSelector() {
         StateListDrawable selector = new StateListDrawable();
-        selector.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(COLOR_FOCUS_PRESSED));
-        selector.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(COLOR_FOCUS));
-        selector.addState(new int[]{android.R.attr.state_selected}, new ColorDrawable(COLOR_FOCUS));
-        selector.addState(new int[]{}, new ColorDrawable(COLOR_ROW));
+        selector.addState(new int[]{android.R.attr.state_pressed},
+                roundedSurface(COLOR_FOCUS_PRESSED, COLOR_ACCENT, 15));
+        selector.addState(new int[]{android.R.attr.state_focused},
+                roundedSurface(COLOR_FOCUS, COLOR_ACCENT, 15));
+        selector.addState(new int[]{android.R.attr.state_selected},
+                roundedSurface(COLOR_FOCUS, COLOR_ACCENT, 15));
+        selector.addState(new int[]{},
+                roundedSurface(COLOR_ROW, nightMode ? 0xff293a30 : 0xffdce9e0, 15));
         return selector;
     }
 
@@ -1202,9 +1225,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(COLOR_BG);
-        TextView heading = text("הגדרות", 20, COLOR_TEXT, true);
-        heading.setPadding(dp(16), 0, dp(16), 0);
-        root.addView(heading, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout headingBar = new LinearLayout(this);
+        headingBar.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        headingBar.setPadding(dp(16), 0, dp(16), 0);
+        headingBar.setBackgroundColor(COLOR_DARK);
+        TextView heading = text("הגדרות", 19, 0xffffffff, true);
+        headingBar.addView(heading, new LinearLayout.LayoutParams(-1, -1));
+        root.addView(headingBar, new LinearLayout.LayoutParams(-1, dp(52)));
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1228,7 +1255,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         row.setPadding(dp(14), dp(7), dp(14), dp(7)); row.setBackgroundDrawable(createRowSelector()); row.setFocusable(true); row.setClickable(true);
         row.addView(text(heading, 16, COLOR_TEXT, true), new LinearLayout.LayoutParams(-1, dp(25)));
         row.addView(text(subtitle, 12, COLOR_SUB, false), new LinearLayout.LayoutParams(-1, dp(20)));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(60)); params.bottomMargin = dp(7); page.addView(row, params);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(64));
+        params.setMargins(dp(2), 0, dp(2), dp(9));
+        page.addView(row, params);
         row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
     }
     private void launchBackupExport() {
@@ -1557,25 +1586,27 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void applyThemePalette() {
         if (nightMode) {
-            COLOR_DARK = 0xff171717;
-            COLOR_BAR = 0xff242424;
-            COLOR_ACCENT = 0xffbdbdbd;
-            COLOR_BG = 0xff303030;
-            COLOR_ROW = 0xff414141;
-            COLOR_TEXT = 0xfff5f5f5;
-            COLOR_SUB = 0xffc4c4c4;
-            COLOR_FOCUS = 0xff575757;
-            COLOR_FOCUS_PRESSED = 0xff686868;
+            // Deep charcoal with a calm emerald accent.
+            COLOR_DARK = 0xff101914;
+            COLOR_BAR = 0xff17231c;
+            COLOR_ACCENT = 0xff4bd39a;
+            COLOR_BG = 0xff0b110d;
+            COLOR_ROW = 0xff17211b;
+            COLOR_TEXT = 0xfff1f7f3;
+            COLOR_SUB = 0xffa5b5aa;
+            COLOR_FOCUS = 0xff203d2e;
+            COLOR_FOCUS_PRESSED = 0xff2b5940;
         } else {
-            COLOR_DARK = 0xff252525;
-            COLOR_BAR = 0xff383838;
-            COLOR_ACCENT = 0xff00b9cc;
-            COLOR_BG = 0xffcfd3d7;
-            COLOR_ROW = 0xffe1e4e7;
-            COLOR_TEXT = 0xff202020;
-            COLOR_SUB = 0xff777777;
-            COLOR_FOCUS = 0xffb7d2d6;
-            COLOR_FOCUS_PRESSED = 0xff9dbfc4;
+            // Clean light surface, keeping the same green identity.
+            COLOR_DARK = 0xff17271e;
+            COLOR_BAR = 0xff22372a;
+            COLOR_ACCENT = 0xff198653;
+            COLOR_BG = 0xfff2f7f3;
+            COLOR_ROW = 0xffffffff;
+            COLOR_TEXT = 0xff1b2920;
+            COLOR_SUB = 0xff6b7b70;
+            COLOR_FOCUS = 0xffe0f1e6;
+            COLOR_FOCUS_PRESSED = 0xffcce8d6;
         }
     }
 
@@ -1597,13 +1628,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         card.setPadding(dp(compact ? 10 : 13), dp(compact ? 5 : 8),
                 dp(compact ? 10 : 13), dp(compact ? 5 : 8));
-        card.setBackgroundDrawable(roundRect(COLOR_ROW, 11));
+        card.setBackgroundDrawable(roundedSurface(COLOR_ROW, nightMode ? 0xff293a30 : 0xffdce9e0, 16));
         card.setFocusable(true);
         card.setClickable(true);
 
-        TextView icon = text(symbol, compact ? 22 : 25, 0xff52616a, true);
+        TextView icon = text(symbol, compact ? 22 : 25, COLOR_ACCENT, true);
         icon.setGravity(Gravity.CENTER);
-        icon.setBackgroundDrawable(roundRect(0xffd2d7db, 10));
+        icon.setBackgroundDrawable(roundRect(nightMode ? 0xff21392b : 0xffe2f2e8, 13));
         int iconSize = compact ? Math.max(34, compactRowHeight - 16) : 46;
         card.addView(icon, new LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)));
 
@@ -1632,13 +1663,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
         card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView arrow = text("‹", compact ? 22 : 24, 0xff89949a, true);
+        TextView arrow = text("‹", compact ? 22 : 24, COLOR_SUB, true);
         arrow.setGravity(Gravity.CENTER);
         card.addView(arrow, new LinearLayout.LayoutParams(dp(compact ? 18 : 20), -1));
 
         card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackgroundDrawable(roundRect(hasFocus ? COLOR_FOCUS : COLOR_ROW, 13));
+                v.setBackgroundDrawable(roundedSurface(hasFocus ? COLOR_FOCUS : COLOR_ROW,
+                        hasFocus ? COLOR_ACCENT : (nightMode ? 0xff293a30 : 0xffdce9e0), 16));
                 v.setSelected(hasFocus);
             }
         });
@@ -1686,7 +1718,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         toolbarTitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -1, 1);
         toolbar.addView(toolbarTitle, titleParams);
-        TextView refresh = text("⟳", 22, 0xffffffff, true);
+        TextView refresh = text("⟳", 22, COLOR_ACCENT, true);
         refresh.setGravity(Gravity.CENTER);
         refresh.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -2899,7 +2931,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         nowArt.setScaleX(isPlaying() ? 1f : 0.94f);
         nowArt.setScaleY(isPlaying() ? 1f : 0.94f);
         nowArt.setImageResource(R.drawable.albumart_mp_unknown_new);
-        artHolder.setBackgroundColor(COLOR_BG);
+        artHolder.setBackgroundDrawable(roundedSurface(COLOR_ROW,
+                nightMode ? 0xff293a30 : 0xffdce9e0, 18));
         artHolder.addView(nowArt, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(-1, 0, 1.02f);
         artParams.topMargin = dp(10);
@@ -4849,10 +4882,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private Drawable modernPlayBackground() {
         GradientDrawable normal = new GradientDrawable();
         normal.setShape(GradientDrawable.OVAL);
-        normal.setColor(0xffffffff);
+        normal.setColor(COLOR_ACCENT);
         GradientDrawable pressed = new GradientDrawable();
         pressed.setShape(GradientDrawable.OVAL);
-        pressed.setColor(0xffe8e8e8);
+        pressed.setColor(COLOR_FOCUS_PRESSED);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, pressed);
         states.addState(new int[]{android.R.attr.state_focused}, pressed);
