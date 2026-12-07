@@ -250,6 +250,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private boolean backupOperationRunning = false;
     private boolean showingNowPlaying = false;
     private boolean showingSettings = false;
+    private boolean ratingModeActive = false;
+    private boolean ratingArtistsMode = false;
+    private final ArrayList<Song> quickSongRatingQueue = new ArrayList<Song>();
+    private final ArrayList<String> quickArtistRatingQueue = new ArrayList<String>();
+    private final HashMap<String, Song> quickArtistRatingRepresentatives = new HashMap<String, Song>();
+    private int quickRatingPosition = 0;
     private boolean softLeftKeyConsumed = false;
     private long lastResumeSaveRealtime = 0L;
     private int detailLevel = 0;
@@ -1210,18 +1216,19 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(13), dp(10), dp(13), dp(14));
+        page.setPadding(dp(10), dp(8), dp(10), dp(12));
         page.setBackgroundColor(COLOR_BG);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        header.setPadding(dp(3), 0, dp(3), dp(8));
-        TextView heading = text("המוזיקה שלך", 23, COLOR_TEXT, true);
+        header.setPadding(dp(3), 0, dp(3), dp(6));
+        TextView heading = text("המוזיקה שלך", 22, COLOR_TEXT, true);
         heading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        header.addView(heading, new LinearLayout.LayoutParams(-1, dp(40)));
-        page.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
+        header.addView(heading, new LinearLayout.LayoutParams(-1, dp(36)));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(42)));
 
+        // The currently playing track remains a full-width hero at the top.
         if (currentSong != null) {
             addHomeHeroCard(page, currentSong);
         } else {
@@ -1231,13 +1238,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             });
         }
 
-        addHomeSectionTitle(page, "בשבילך", "מיקסים ותוכן שנבנים מתוך ההאזנות שלך");
-        addHomeActionCard(page, "סופר מיקס", "בחירה אישית לפי ההעדפות שלך",
-                "✦", 0xff39265f, 0xff65418a, new Runnable() {
-            @Override public void run() { openSuperMix(); }
-        });
-        addHomeActionCard(page, "הסגנון שלך", "שירים מהאמנים שאתה אוהב",
-                "♫", 0xff164b4c, 0xff24746f, new Runnable() {
+        addHomeSectionTitle(page, "בשבילך", "");
+        LinearLayout mixesRow = addHomeGridRow(page);
+        addHomeActionTile(mixesRow, "סופר מיקס", "", 0xff39265f, 0xff65418a,
+                new Runnable() { @Override public void run() { openSuperMix(); } });
+        addHomeActionTile(mixesRow, "הסגנון שלך", "", 0xff164b4c, 0xff24746f,
+                new Runnable() {
             @Override public void run() {
                 ArrayList<Song> songs = buildYourStyleSongs(true);
                 if (songs.size() == 0) {
@@ -1250,15 +1256,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         ArrayList<Song> recentSongs = getRecentlyPlayedSongs(4);
         if (recentSongs.size() > 0) {
-            addHomeSectionTitle(page, "האזנת לאחרונה", "חזרה מהירה לשירים שהפעלת");
-            for (int i = 0; i < recentSongs.size(); i++) {
-                addHomeSongRow(page, recentSongs.get(i), recentSongs, i);
-            }
+            addHomeSectionTitle(page, "האזנת לאחרונה", "");
+            addHomeSongGrid(page, recentSongs);
         } else {
-            ArrayList<Song> newest = getRecentlyAddedSongs(3);
+            ArrayList<Song> newest = getRecentlyAddedSongs(4);
             if (newest.size() > 0) {
-                addHomeSectionTitle(page, "נוספו לאחרונה", "השירים האחרונים שנכנסו לספרייה");
-                for (int i = 0; i < newest.size(); i++) addHomeSongRow(page, newest.get(i), newest, i);
+                addHomeSectionTitle(page, "נוספו לאחרונה", "");
+                addHomeSongGrid(page, newest);
             }
         }
 
@@ -1271,18 +1275,18 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     return getCount(b.id) - getCount(a.id);
                 }
             });
-            if (favorites.size() > 3) favorites = new ArrayList<Song>(favorites.subList(0, 3));
-            addHomeSectionTitle(page, "השירים האהובים", "בחירות שקיבלו ממך דירוג גבוה");
-            for (int i = 0; i < favorites.size(); i++) addHomeSongRow(page, favorites.get(i), favorites, i);
+            if (favorites.size() > 4) favorites = new ArrayList<Song>(favorites.subList(0, 4));
+            addHomeSectionTitle(page, "השירים האהובים", "");
+            addHomeSongGrid(page, favorites);
         } else {
-            ArrayList<Song> popular = getMostPlayedSongs(3);
+            ArrayList<Song> popular = getMostPlayedSongs(4);
             if (popular.size() > 0) {
-                addHomeSectionTitle(page, "הכי מושמעים", "השירים שחוזרים אליהם שוב ושוב");
-                for (int i = 0; i < popular.size(); i++) addHomeSongRow(page, popular.get(i), popular, i);
+                addHomeSectionTitle(page, "הכי מושמעים", "");
+                addHomeSongGrid(page, popular);
             }
         }
 
-        addHomeSectionTitle(page, "הספרייה שלך", "כל המוזיקה המקומית שלך");
+        addHomeSectionTitle(page, "הספרייה שלך", "");
         String songsMeta = cachedSongCount >= 0 ? cachedSongCount + " שירים"
                 : (loading ? "טוען ספרייה..." : allSongs.size() + " שירים");
         int artistCount = cachedArtistCount;
@@ -1292,22 +1296,23 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         ArrayList<Entry> cachedAlbums = browserEntriesCache.get(TAB_ALBUMS);
         if (cachedAlbums != null) albumCount = cachedAlbums.size();
 
-        addHomeCategoryCard(page, "שירים", songsMeta, "♫",
-                0xff18365f, 0xff285b96, new Runnable() {
-            @Override public void run() { if (!loading) openHomeCategory(TAB_SONGS, "שירים"); }
-        });
-        addHomeCategoryCard(page, "אמנים", artistCount >= 0 ? artistCount + " אמנים" : "אמנים",
-                "♬", 0xff3a2b5b, 0xff63447c, new Runnable() {
-            @Override public void run() { if (!loading) openHomeCategory(TAB_ARTISTS, "אמנים"); }
-        });
-        addHomeCategoryCard(page, "אלבומים", albumCount >= 0 ? albumCount + " אלבומים" : "אלבומים",
-                "▤", 0xff654027, 0xff94613b, new Runnable() {
-            @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); }
-        });
-        addHomeCategoryCard(page, "פלייליסטים", customPlaylists.size() + " רשימות אישיות",
-                "☷", 0xff17494c, 0xff286b70, new Runnable() {
-            @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); }
-        });
+        LinearLayout libraryRowOne = addHomeGridRow(page);
+        addHomeActionTile(libraryRowOne, "שירים", songsMeta, 0xff18365f, 0xff285b96,
+                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_SONGS, "שירים"); } });
+        addHomeActionTile(libraryRowOne, "אמנים",
+                artistCount >= 0 ? artistCount + " אמנים" : "אמנים",
+                0xff3a2b5b, 0xff63447c,
+                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ARTISTS, "אמנים"); } });
+
+        LinearLayout libraryRowTwo = addHomeGridRow(page);
+        addHomeActionTile(libraryRowTwo, "אלבומים",
+                albumCount >= 0 ? albumCount + " אלבומים" : "אלבומים",
+                0xff654027, 0xff94613b,
+                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); } });
+        addHomeActionTile(libraryRowTwo, "פלייליסטים",
+                customPlaylists.size() + " רשימות אישיות",
+                0xff17494c, 0xff286b70,
+                new Runnable() { @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); } });
 
         feed.addView(page, new ScrollView.LayoutParams(-1, -2));
         root.addView(feed, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -1346,6 +1351,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(14), dp(8), dp(14), dp(12));
         addNightModeRow(page);
+        addSettingsActionRow(page, "דירוג שירים",
+                "מעבר בין השירים ודירוג במקשים 1–5",
+                new Runnable() { @Override public void run() { startQuickSongRating(); } });
+        addSettingsActionRow(page, "דירוג אמנים",
+                "דירוג נפרד לפי תגית Artist",
+                new Runnable() { @Override public void run() { startQuickArtistRating(); } });
         addSettingsActionRow(page, "סריקה מחדש של הספרייה",
                 "עדכון רשימת השירים ותגיות הקבצים",
                 new Runnable() { @Override public void run() { loadLibraryAsync(); } });
@@ -1921,6 +1932,134 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         addHomeActionCard(page, title, subtitle, symbol, startColor, endColor, action);
     }
 
+    private LinearLayout addHomeGridRow(LinearLayout page) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(6);
+        page.addView(row, params);
+        return row;
+    }
+
+    private void addHomeActionTile(LinearLayout parent, String title, String subtitle,
+                                   int startColor, int endColor, final Runnable action) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(5), dp(6), dp(5), dp(5));
+        tile.setBackgroundDrawable(roundedGradientSurface(startColor, endColor, 0, 14));
+        tile.setFocusable(true);
+        tile.setClickable(true);
+
+        HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
+        icon.setBackgroundDrawable(roundRect(0x2affffff, 10));
+        tile.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView name = text(title, 13, 0xffffffff, true);
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        tile.addView(name, new LinearLayout.LayoutParams(-1, dp(22)));
+        if (subtitle != null && subtitle.trim().length() > 0) {
+            TextView details = text(subtitle, 10, 0xffe3eaf5, false);
+            details.setGravity(Gravity.CENTER);
+            details.setSingleLine(true);
+            tile.addView(details, new LinearLayout.LayoutParams(-1, dp(16)));
+        }
+
+        tile.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(endColor, startColor, 0xffa9c9ff, 14)
+                        : roundedGradientSurface(startColor, endColor, 0, 14));
+                view.animate().scaleX(focused ? 1.015f : 1f)
+                        .scaleY(focused ? 1.015f : 1f).setDuration(120L).start();
+            }
+        });
+        tile.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+                action.run();
+            }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(80), 1f);
+        params.setMargins(dp(3), 0, dp(3), 0);
+        parent.addView(tile, params);
+    }
+
+    private void addHomeSongGrid(LinearLayout page, ArrayList<Song> songs) {
+        if (songs == null || songs.size() == 0) return;
+        for (int i = 0; i < songs.size(); i += 2) {
+            LinearLayout row = addHomeGridRow(page);
+            addHomeSongTile(row, songs.get(i), songs, i);
+            if (i + 1 < songs.size()) {
+                addHomeSongTile(row, songs.get(i + 1), songs, i + 1);
+            } else {
+                View spacer = new View(this);
+                row.addView(spacer, new LinearLayout.LayoutParams(0, dp(92), 1f));
+            }
+        }
+    }
+
+    private void addHomeSongTile(LinearLayout parent, final Song song,
+                                final ArrayList<Song> playQueue, final int queuePosition) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(5), dp(5), dp(5), dp(5));
+        tile.setBackgroundDrawable(roundedGradientSurface(COLOR_ROW,
+                nightMode ? 0xff111d33 : 0xffedf3ff,
+                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 12));
+        tile.setFocusable(true);
+        tile.setClickable(true);
+
+        RoundImageView art = new RoundImageView(this);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.setImageResource(R.drawable.albumart_mp_unknown_new);
+        art.setTag(Long.valueOf(song.id));
+        tile.addView(art, new LinearLayout.LayoutParams(dp(43), dp(43)));
+
+        TextView name = text(displaySongTitle(song.title), 12, COLOR_TEXT, true);
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        tile.addView(name, new LinearLayout.LayoutParams(-1, dp(19)));
+        TextView artist = text(song.artist, 10, COLOR_SUB, false);
+        artist.setGravity(Gravity.CENTER);
+        artist.setSingleLine(true);
+        tile.addView(artist, new LinearLayout.LayoutParams(-1, dp(15)));
+
+        tile.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 12)
+                        : roundedGradientSurface(COLOR_ROW,
+                                nightMode ? 0xff111d33 : 0xffedf3ff,
+                                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 12));
+                view.animate().scaleX(focused ? 1.012f : 1f)
+                        .scaleY(focused ? 1.012f : 1f).setDuration(110L).start();
+            }
+        });
+        tile.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+                startTrack(new ArrayList<Song>(playQueue), queuePosition, false);
+            }
+        });
+        tile.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View view) {
+                showSongActions(song);
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(92), 1f);
+        params.setMargins(dp(3), 0, dp(3), 0);
+        parent.addView(tile, params);
+        loadThumbnailAsync(song, art);
+    }
+
+
+
     private void addHomeSongRow(LinearLayout page, final Song song,
                                 final ArrayList<Song> playQueue, final int queuePosition) {
         LinearLayout row = new LinearLayout(this);
@@ -2109,7 +2248,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     Bitmap thumbnail = null;
                     ArrayList<java.lang.ref.WeakReference<ImageView>> waitingTargets = null;
                     try {
-                        Bitmap source = loadArtwork(song);
+                        Bitmap source = loadThumbnailArtwork(song);
                         if (source != null && !source.isRecycled()) {
                             int maxSide = 144;
                             float scale = Math.min(1f, maxSide /
@@ -2169,7 +2308,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void prefetchUpcomingThumbnails(int position) {
         if (adapter == null || position < 0) return;
-        int end = Math.min(adapter.getCount() - 1, position + 3);
+        int end = Math.min(adapter.getCount() - 1, position + 7);
         for (int next = position + 1; next <= end; next++) {
             Object value = adapter.getItem(next);
             if (value instanceof Entry) {
@@ -2620,24 +2759,35 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (allSongs.size() == 0) return;
 
         final HashMap<String, Double> artistPreferences = new HashMap<String, Double>();
+        final HashMap<String, Double> regularArtistRatingPreferences = new HashMap<String, Double>();
+        final HashSet<String> ratedArtistsAdded = new HashSet<String>();
         final HashMap<String, Double> genrePreferences = new HashMap<String, Double>();
         final HashMap<Integer, Double> moodPreferences = new HashMap<Integer, Double>();
         for (Song song : allSongs) {
             int count = getCount(song.id);
-            if (count <= 0) continue;
-            double weight = 1.0 + Math.log(1.0 + count);
-            String artistCredit = artistCreditForSong(song);
-            for (String artist : splitArtists(artistCredit)) {
-                addPreference(artistPreferences, artist.toLowerCase(Locale.US), weight);
+            if (count > 0) {
+                double weight = 1.0 + Math.log(1.0 + count);
+                String artistCredit = artistCreditForSong(song);
+                for (String artist : splitArtists(artistCredit)) {
+                    addPreference(artistPreferences, artist.toLowerCase(Locale.US), weight);
+                }
+                for (String genre : genreTokens(song.genre)) addPreference(genrePreferences, genre, weight);
+                for (Integer moodId : moodIdsForSong(song)) {
+                    Double old = moodPreferences.get(moodId);
+                    moodPreferences.put(moodId, (old == null ? 0.0 : old.doubleValue()) + weight);
+                }
             }
-            for (String genre : genreTokens(song.genre)) addPreference(genrePreferences, genre, weight);
-            for (Integer moodId : moodIdsForSong(song)) {
-                Double old = moodPreferences.get(moodId);
-                moodPreferences.put(moodId, (old == null ? 0.0 : old.doubleValue()) + weight);
+            // Ratings are looked up only through the regular Artist tag, never Album Artist.
+            for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
+                String key = normalizeArtistRatingName(artist);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key) || !ratedArtistsAdded.add(key)) continue;
+                int rating = getArtistRating(key);
+                if (rating > 0) addPreference(regularArtistRatingPreferences, key, (double) rating);
             }
         }
 
         double maxArtist = maxPreference(artistPreferences);
+        double maxRatedArtist = maxPreference(regularArtistRatingPreferences);
         double maxGenre = maxPreference(genrePreferences);
         double maxMood = maxPreference(moodPreferences);
         double maxDirect = Math.log(1.0 + Math.max(1, stats.maxPlayCount));
@@ -2657,6 +2807,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     artistAffinity = Math.max(artistAffinity, preferenceValue(artistPreferences,
                             artist.toLowerCase(Locale.US), maxArtist));
                 }
+                double artistRatingAffinity = 0.0;
+                for (String artist : splitArtists(artistCreditForYourStyleSong(candidate))) {
+                    artistRatingAffinity = Math.max(artistRatingAffinity,
+                            preferenceValue(regularArtistRatingPreferences,
+                                    normalizeArtistRatingName(artist), maxRatedArtist));
+                }
                 double genreAffinity = 0.0;
                 for (String genre : genreTokens(candidate.genre)) {
                     genreAffinity = Math.max(genreAffinity, preferenceValue(genrePreferences, genre, maxGenre));
@@ -2667,7 +2823,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     if (value != null && maxMood > 0) moodAffinity = Math.max(moodAffinity, value / maxMood);
                 }
                 double score = 1.0 + 4.5 * direct + 3.25 * artistAffinity
-                        + 2.5 * genreAffinity + 2.25 * moodAffinity;
+                        + 2.75 * artistRatingAffinity + 2.5 * genreAffinity + 2.25 * moodAffinity;
                 score *= 0.85 + random.nextDouble() * 0.30;
                 weights[i] = score;
                 totalWeight += score;
@@ -2908,7 +3064,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_FAVORITES) {
                 Toast.makeText(this, "עדיין אין שירים בדירוג 4 כוכבים ומעלה", Toast.LENGTH_LONG).show();
             } else if (playlistSongs.size() == 0 && entry.playlistId == PLAYLIST_YOUR_STYLE) {
-                Toast.makeText(this, "כדי לבנות את הסגנון שלך, דרג לאמן שני שירים ב-5 כוכבים או ארבעה שירים ב-4 כוכבים", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "כדי לבנות את הסגנון שלך, דרג אמנים ב-4–5 כוכבים או דרג את השירים שלהם", Toast.LENGTH_LONG).show();
             } else {
                 showTrackList(entry.title, playlistSongs);
             }
@@ -2999,33 +3155,52 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         for (Song song : allSongs) {
             HashSet<String> credited = new HashSet<String>();
             for (String artist : splitArtists(artistCreditForYourStyleSong(song))) {
-                String key = artist.trim().toLowerCase(Locale.US);
-                if (key.length() == 0 || "אמן לא ידוע".equals(key) || !credited.add(key)) continue;
+                String key = normalizeArtistRatingName(artist);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key)
+                        || "<unknown>".equalsIgnoreCase(key) || !credited.add(key)) continue;
                 ArtistMixCandidate group = byArtist.get(key);
                 if (group == null) { group = new ArtistMixCandidate(key, 0); byArtist.put(key, group); }
                 group.songs.add(song);
-                if (getSongRating(song.id) >= MIN_HIGH_RATING) { Integer old = likedCounts.get(key); likedCounts.put(key, old == null ? 1 : old + 1); }
+                if (getSongRating(song.id) >= MIN_HIGH_RATING) {
+                    Integer old = likedCounts.get(key);
+                    likedCounts.put(key, old == null ? 1 : old + 1);
+                }
             }
         }
         ArrayList<ArtistMixCandidate> candidates = new ArrayList<ArtistMixCandidate>();
         for (ArtistMixCandidate group : byArtist.values()) {
-            int total = group.songs.size(), liked = likedCounts.containsKey(group.key) ? likedCounts.get(group.key) : 0;
+            int total = group.songs.size();
+            int liked = likedCounts.containsKey(group.key) ? likedCounts.get(group.key) : 0;
             int threshold = total < 10 ? 40 : (total <= 20 ? 30 : 20);
-            if (total > 0 && liked * 100 > total * threshold) {
-                ArtistMixCandidate eligible = new ArtistMixCandidate(group.key, liked); eligible.songs.addAll(group.songs); candidates.add(eligible);
+            int artistRating = getArtistRating(group.key);
+            boolean enoughTrackRatings = total > 0 && liked * 100 > total * threshold;
+            // A four- or five-star Artist rating can qualify the artist on its own.
+            if (enoughTrackRatings || artistRating >= 4) {
+                int combinedPreference = liked * 2 + artistRating * 2;
+                ArtistMixCandidate eligible = new ArtistMixCandidate(group.key,
+                        Math.max(1, combinedPreference));
+                eligible.songs.addAll(group.songs);
+                candidates.add(eligible);
             }
         }
         ArrayList<Song> selected = new ArrayList<Song>();
         ArrayList<ArtistMixCandidate> firstPicks = new ArrayList<ArtistMixCandidate>(candidates);
         while (firstPicks.size() > 0 && selected.size() < YOUR_STYLE_MAX_SONGS) {
-            removeEmptyArtistCandidates(firstPicks); if (firstPicks.size() == 0) break;
-            ArtistMixCandidate artist = chooseWeightedArtist(firstPicks); if (artist == null) break;
-            firstPicks.remove(artist); Song song = takeRandomArtistSong(artist, candidates); if (song != null) selected.add(song);
+            removeEmptyArtistCandidates(firstPicks);
+            if (firstPicks.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(firstPicks);
+            if (artist == null) break;
+            firstPicks.remove(artist);
+            Song song = takeRandomArtistSong(artist, candidates);
+            if (song != null) selected.add(song);
         }
         while (selected.size() < YOUR_STYLE_MAX_SONGS) {
-            removeEmptyArtistCandidates(candidates); if (candidates.size() == 0) break;
-            ArtistMixCandidate artist = chooseWeightedArtist(candidates); if (artist == null) break;
-            Song song = takeRandomArtistSong(artist, candidates); if (song != null) selected.add(song);
+            removeEmptyArtistCandidates(candidates);
+            if (candidates.size() == 0) break;
+            ArtistMixCandidate artist = chooseWeightedArtist(candidates);
+            if (artist == null) break;
+            Song song = takeRandomArtistSong(artist, candidates);
+            if (song != null) selected.add(song);
         }
         if (!randomize && selected.size() > 1) Collections.sort(selected, new Comparator<Song>() {
             @Override public int compare(Song a, Song b) { return STRING_SORT.compare(a.title, b.title); }
@@ -3100,6 +3275,230 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     }
                 }).show();
     }
+
+    private String regularArtistCreditForRating(Song song) {
+        if (song == null || song.artist == null) return "אמן לא ידוע";
+        String artist = song.artist.trim();
+        if (artist.length() == 0 || "<unknown>".equalsIgnoreCase(artist)) return "אמן לא ידוע";
+        return artist;
+    }
+
+    private String normalizeArtistRatingName(String artist) {
+        if (artist == null) return "";
+        return artist.trim().replaceAll("\\s+", " ").toLowerCase(Locale.US);
+    }
+
+    private int getArtistRating(String artist) {
+        String key = normalizeArtistRatingName(artist);
+        if (key.length() == 0) return 0;
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getInt("artist_rating_" + key, 0);
+    }
+
+    private void saveArtistRating(String artist, int rating) {
+        String key = normalizeArtistRatingName(artist);
+        if (key.length() == 0) return;
+        android.content.SharedPreferences.Editor editor =
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        String preferenceKey = "artist_rating_" + key;
+        if (rating >= 1 && rating <= 5) editor.putInt(preferenceKey, rating);
+        else editor.remove(preferenceKey);
+        editor.apply();
+        browserEntriesCache.remove(TAB_PLAYLISTS);
+    }
+
+    private void startQuickSongRating() {
+        if (allSongs.size() == 0) {
+            Toast.makeText(this, "לא נמצאו שירים לדירוג", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ratingArtistsMode = false;
+        quickSongRatingQueue.clear();
+        quickSongRatingQueue.addAll(allSongs);
+        quickArtistRatingQueue.clear();
+        quickArtistRatingRepresentatives.clear();
+        quickRatingPosition = 0;
+        ratingModeActive = true;
+        renderQuickRatingScreen();
+    }
+
+    private void startQuickArtistRating() {
+        quickArtistRatingQueue.clear();
+        quickArtistRatingRepresentatives.clear();
+        HashMap<String, String> displayNames = new HashMap<String, String>();
+        for (Song song : allSongs) {
+            for (String artist : splitArtists(regularArtistCreditForRating(song))) {
+                String normalized = normalizeArtistRatingName(artist);
+                if (normalized.length() == 0 || "אמן לא ידוע".equals(normalized)
+                        || "<unknown>".equalsIgnoreCase(normalized)) continue;
+                if (!quickArtistRatingRepresentatives.containsKey(normalized)) {
+                    quickArtistRatingRepresentatives.put(normalized, song);
+                    displayNames.put(normalized, artist.trim());
+                }
+            }
+        }
+        quickArtistRatingQueue.addAll(displayNames.values());
+        Collections.sort(quickArtistRatingQueue, STRING_SORT);
+        if (quickArtistRatingQueue.size() == 0) {
+            Toast.makeText(this, "לא נמצאו שמות אמנים בתגית Artist", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ratingArtistsMode = true;
+        quickSongRatingQueue.clear();
+        quickRatingPosition = 0;
+        ratingModeActive = true;
+        renderQuickRatingScreen();
+    }
+
+    private Song currentQuickRatingSong() {
+        if (ratingArtistsMode) {
+            if (quickRatingPosition < 0 || quickRatingPosition >= quickArtistRatingQueue.size()) return null;
+            String artist = quickArtistRatingQueue.get(quickRatingPosition);
+            return quickArtistRatingRepresentatives.get(normalizeArtistRatingName(artist));
+        }
+        if (quickRatingPosition < 0 || quickRatingPosition >= quickSongRatingQueue.size()) return null;
+        return quickSongRatingQueue.get(quickRatingPosition);
+    }
+
+    private int currentQuickRatingValue() {
+        if (ratingArtistsMode) {
+            if (quickRatingPosition < 0 || quickRatingPosition >= quickArtistRatingQueue.size()) return 0;
+            return getArtistRating(quickArtistRatingQueue.get(quickRatingPosition));
+        }
+        Song song = currentQuickRatingSong();
+        return song == null ? 0 : getSongRating(song.id);
+    }
+
+    private void renderQuickRatingScreen() {
+        if (!ratingModeActive) return;
+        showingSettings = false;
+        showingNowPlaying = false;
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+
+        LinearLayout headingBar = new LinearLayout(this);
+        headingBar.setOrientation(LinearLayout.HORIZONTAL);
+        headingBar.setGravity(Gravity.CENTER_VERTICAL);
+        headingBar.setPadding(dp(8), 0, dp(12), 0);
+        headingBar.setBackgroundColor(COLOR_DARK);
+        TextView back = text("‹", 27, 0xffffffff, true);
+        back.setGravity(Gravity.CENTER);
+        back.setFocusable(true);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { exitQuickRatingMode(false); }
+        });
+        headingBar.addView(back, new LinearLayout.LayoutParams(dp(38), -1));
+        TextView heading = text(ratingArtistsMode ? "דירוג אמנים" : "דירוג שירים",
+                18, 0xffffffff, true);
+        heading.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        headingBar.addView(heading, new LinearLayout.LayoutParams(0, -1, 1f));
+        root.addView(headingBar, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        final Song representative = currentQuickRatingSong();
+        String itemTitle;
+        String itemSubtitle;
+        int itemCount = ratingArtistsMode ? quickArtistRatingQueue.size() : quickSongRatingQueue.size();
+        if (ratingArtistsMode) {
+            itemTitle = quickArtistRatingQueue.get(quickRatingPosition);
+            itemSubtitle = "דירוג האמן לפי תגית Artist";
+        } else {
+            itemTitle = representative == null ? "" : displaySongTitle(representative.title);
+            itemSubtitle = representative == null ? "" : clean(representative.artist, "אמן לא ידוע");
+        }
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(Gravity.CENTER);
+        body.setPadding(dp(12), dp(5), dp(12), dp(5));
+
+        RoundImageView artwork = new RoundImageView(this);
+        artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        artwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+        if (representative != null) artwork.setTag(Long.valueOf(representative.id));
+        body.addView(artwork, new LinearLayout.LayoutParams(dp(112), dp(112)));
+
+        TextView name = text(itemTitle, 19, COLOR_TEXT, true);
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-1, dp(30));
+        nameParams.topMargin = dp(4);
+        body.addView(name, nameParams);
+
+        TextView subtitle = text(itemSubtitle, 12, COLOR_SUB, false);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setSingleLine(true);
+        body.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(20)));
+
+        TextView progress = text((ratingArtistsMode ? "אמן " : "שיר ")
+                + (quickRatingPosition + 1) + " מתוך " + itemCount,
+                11, COLOR_SUB, false);
+        progress.setGravity(Gravity.CENTER);
+        body.addView(progress, new LinearLayout.LayoutParams(-1, dp(18)));
+
+        int existingRating = currentQuickRatingValue();
+        TextView current = text(existingRating > 0
+                ? "דירוג קיים: " + existingRating + "/5"
+                : "טרם דורג", 12, COLOR_ACCENT, true);
+        current.setGravity(Gravity.CENTER);
+        body.addView(current, new LinearLayout.LayoutParams(-1, dp(20)));
+
+        TextView keys = text("1 ★     2 ★★     3 ★★★     4 ★★★★     5 ★★★★★",
+                11, COLOR_TEXT, true);
+        keys.setGravity(Gravity.CENTER);
+        body.addView(keys, new LinearLayout.LayoutParams(-1, dp(24)));
+        TextView hint = text("הקש 1–5 לדירוג  ·  0 לדילוג  ·  חזרה ליציאה",
+                11, COLOR_SUB, false);
+        hint.setGravity(Gravity.CENTER);
+        body.addView(hint, new LinearLayout.LayoutParams(-1, dp(20)));
+
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
+        miniPlayer = createMiniPlayer();
+        root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
+        setContentView(root);
+        if (representative != null) loadThumbnailAsync(representative, artwork);
+    }
+
+    private void rateQuickItem(int rating) {
+        if (!ratingModeActive || rating < 1 || rating > 5) return;
+        if (ratingArtistsMode) {
+            if (quickRatingPosition < quickArtistRatingQueue.size()) {
+                saveArtistRating(quickArtistRatingQueue.get(quickRatingPosition), rating);
+            }
+        } else {
+            Song song = currentQuickRatingSong();
+            if (song != null) saveSongRating(song.id, rating);
+        }
+        advanceQuickRating();
+    }
+
+    private void skipQuickRatingItem() {
+        if (ratingModeActive) advanceQuickRating();
+    }
+
+    private void advanceQuickRating() {
+        int count = ratingArtistsMode ? quickArtistRatingQueue.size() : quickSongRatingQueue.size();
+        if (quickRatingPosition + 1 < count) {
+            quickRatingPosition++;
+            renderQuickRatingScreen();
+        } else {
+            exitQuickRatingMode(true);
+        }
+    }
+
+    private void exitQuickRatingMode(boolean completed) {
+        if (!ratingModeActive) return;
+        ratingModeActive = false;
+        quickSongRatingQueue.clear();
+        quickArtistRatingQueue.clear();
+        quickArtistRatingRepresentatives.clear();
+        quickRatingPosition = 0;
+        renderSettings();
+        if (completed) {
+            Toast.makeText(this, "הדירוג הסתיים וכל הדירוגים נשמרו", Toast.LENGTH_LONG).show();
+        }
+    }
+
+
 
     private void showEntryShuffleActions(final Entry entry) {
         final ArrayList<Song> songs = songsForEntry(entry);
@@ -3381,6 +3780,36 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("user_playlists_v1", array.toString()).apply();
     }
+
+    private LinkedHashMap<String, Song> buildRegularArtistRepresentativeMap() {
+        LinkedHashMap<String, Song> representatives = new LinkedHashMap<String, Song>();
+        for (Song song : allSongs) {
+            for (String artist : splitArtists(regularArtistCreditForRating(song))) {
+                String key = normalizeArtistRatingName(artist);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key)
+                        || "<unknown>".equalsIgnoreCase(key)) continue;
+                if (!representatives.containsKey(key)) representatives.put(key, song);
+            }
+        }
+        return representatives;
+    }
+
+
+
+    private LinkedHashMap<String, Song> buildRegularArtistRepresentativeMap() {
+        LinkedHashMap<String, Song> representatives = new LinkedHashMap<String, Song>();
+        for (Song song : allSongs) {
+            for (String artist : splitArtists(regularArtistCreditForRating(song))) {
+                String key = normalizeArtistRatingName(artist);
+                if (key.length() == 0 || "אמן לא ידוע".equals(key)
+                        || "<unknown>".equalsIgnoreCase(key)) continue;
+                if (!representatives.containsKey(key)) representatives.put(key, song);
+            }
+        }
+        return representatives;
+    }
+
+
 
     private Map<String, ArrayList<Song>> artistIndex() { return artistIndex(allSongs); }
 
@@ -3857,6 +4286,163 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         while (largest / sample > MAX_ARTWORK_SIZE) sample *= 2;
         return Math.max(1, sample);
     }
+
+    private int artworkSampleSize(int width, int height, int maxSide) {
+        int sample = 1;
+        int largest = Math.max(width, height);
+        int target = Math.max(96, maxSide);
+        while (largest / sample > target * 2) sample *= 2;
+        return Math.max(1, sample);
+    }
+
+    private Bitmap decodeArtworkFile(String path, int maxSide) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, maxSide);
+            options.inPreferredConfig = Bitmap.Config.RGB_565;
+            options.inDither = true;
+            options.inScaled = false;
+            return BitmapFactory.decodeFile(path, options);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not decode thumbnail artwork file " + path, error);
+            return null;
+        }
+    }
+
+    private Bitmap decodeArtworkBytes(byte[] bytes, int maxSide) {
+        if (bytes == null || bytes.length == 0) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, maxSide);
+            options.inPreferredConfig = Bitmap.Config.RGB_565;
+            options.inDither = true;
+            options.inScaled = false;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not decode embedded thumbnail artwork", error);
+            return null;
+        }
+    }
+
+    private Bitmap decodeArtworkUri(Uri uri, int maxSide) {
+        java.io.InputStream input = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            input = getContentResolver().openInputStream(uri);
+            if (input == null) return null;
+            BitmapFactory.decodeStream(input, null, bounds);
+            input.close();
+            input = null;
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight, maxSide);
+            options.inPreferredConfig = Bitmap.Config.RGB_565;
+            options.inDither = true;
+            options.inScaled = false;
+            input = getContentResolver().openInputStream(uri);
+            return input == null ? null : BitmapFactory.decodeStream(input, null, options);
+        } catch (Exception error) {
+            Log.w(TAG, "Could not decode thumbnail artwork URI " + uri, error);
+            return null;
+        } finally {
+            if (input != null) try { input.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private Bitmap decodeEmbeddedArtwork(Song song, int maxSide) {
+        if (song == null) return null;
+        Bitmap bitmap = decodeEmbeddedArtworkFromPath(song.path, maxSide);
+        if (bitmap == null) bitmap = decodeEmbeddedArtworkFromUri(song.uri, maxSide);
+        return bitmap;
+    }
+
+    private Bitmap decodeEmbeddedArtworkFromPath(String path, int maxSide) {
+        if (path == null || path.length() == 0) return null;
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(path);
+            return decodeArtworkBytes(retriever.getEmbeddedPicture(), maxSide);
+        } catch (Exception error) {
+            Log.d(TAG, "No embedded thumbnail artwork at path " + path, error);
+            return null;
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    private Bitmap decodeEmbeddedArtworkFromUri(Uri uri, int maxSide) {
+        if (uri == null) return null;
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(this, uri);
+            return decodeArtworkBytes(retriever.getEmbeddedPicture(), maxSide);
+        } catch (Exception error) {
+            Log.d(TAG, "No embedded thumbnail artwork at URI " + uri, error);
+            return null;
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    private Bitmap findFolderArtwork(Song song, int maxSide) {
+        if (song == null || song.path == null) return null;
+        File folder = new File(song.path).getParentFile();
+        if (folder == null || !folder.isDirectory()) return null;
+        String[] preferred = new String[]{
+                "cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg",
+                "folder.png", "front.jpg", "front.png", "albumart.jpg", "albumart.png"
+        };
+        for (String name : preferred) {
+            File candidate = new File(folder, name);
+            if (candidate.isFile()) {
+                Bitmap bitmap = decodeArtworkFile(candidate.getAbsolutePath(), maxSide);
+                if (bitmap != null) return bitmap;
+            }
+        }
+        File[] images = folder.listFiles();
+        if (images == null) return null;
+        File best = null;
+        for (File candidate : images) {
+            if (!candidate.isFile()) continue;
+            String name = candidate.getName().toLowerCase(Locale.US);
+            if (!(name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")
+                    || name.endsWith(".webp"))) continue;
+            if (best == null || candidate.length() > best.length()) best = candidate;
+        }
+        return best == null ? null : decodeArtworkFile(best.getAbsolutePath(), maxSide);
+    }
+
+    private Bitmap loadThumbnailArtwork(Song song) {
+        if (song == null) return null;
+        Bitmap cached = artworkCache.get(song.id);
+        if (cached != null && !cached.isRecycled()) return cached;
+
+        final int maxSide = 160;
+        Bitmap bitmap = decodeEmbeddedArtwork(song, maxSide);
+        if (bitmap == null) bitmap = findFolderArtwork(song, maxSide);
+        if (bitmap == null && song.albumArtPath != null) {
+            File file = new File(song.albumArtPath);
+            if (file.isFile()) bitmap = decodeArtworkFile(song.albumArtPath, maxSide);
+        }
+        if (bitmap == null && song.albumId >= 0) {
+            Uri artUri = Uri.parse("content://media/external/audio/albumart/" + song.albumId);
+            bitmap = decodeArtworkUri(artUri, maxSide);
+        }
+        // Keep the generated fallback only for tracks without any embedded or folder art.
+        if (bitmap == null) bitmap = createGeneratedArtwork(song);
+        return bitmap;
+    }
+
+
 
     private Bitmap decodeArtworkFile(String path) {
         try {
@@ -5314,6 +5900,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override public void onBackPressed() {
+        if (ratingModeActive) { exitQuickRatingMode(false); return; }
         if (showingSettings) { showingSettings = false; renderBrowser(); return; }
         if (showingNowPlaying) {
             showingNowPlaying = false; activeTab = lastContentTab; renderBrowser(); return;
@@ -5339,6 +5926,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (ratingModeActive && (code == KeyEvent.KEYCODE_SOFT_LEFT || code == KeyEvent.KEYCODE_MENU)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                exitQuickRatingMode(false);
+            }
+            return true;
+        }
         if (showingNowPlaying && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) playPrevious(); else playNext(true);
@@ -5368,6 +5961,28 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
+            togglePlayback(); return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) { playNext(true); return true; }
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { playPrevious(); return true; }
+
+        if (ratingModeActive) {
+            int repeat = event == null ? 0 : event.getRepeatCount();
+            if (repeat == 0) {
+                if (keyCode == KeyEvent.KEYCODE_1 || keyCode == KeyEvent.KEYCODE_NUMPAD_1) { rateQuickItem(1); return true; }
+                if (keyCode == KeyEvent.KEYCODE_2 || keyCode == KeyEvent.KEYCODE_NUMPAD_2) { rateQuickItem(2); return true; }
+                if (keyCode == KeyEvent.KEYCODE_3 || keyCode == KeyEvent.KEYCODE_NUMPAD_3) { rateQuickItem(3); return true; }
+                if (keyCode == KeyEvent.KEYCODE_4 || keyCode == KeyEvent.KEYCODE_NUMPAD_4) { rateQuickItem(4); return true; }
+                if (keyCode == KeyEvent.KEYCODE_5 || keyCode == KeyEvent.KEYCODE_NUMPAD_5) { rateQuickItem(5); return true; }
+                if (keyCode == KeyEvent.KEYCODE_0 || keyCode == KeyEvent.KEYCODE_NUMPAD_0) { skipQuickRatingItem(); return true; }
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK) { onBackPressed(); return true; }
+            if (keyCode == KeyEvent.KEYCODE_SOFT_LEFT || keyCode == KeyEvent.KEYCODE_MENU
+                    || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) return true;
+            return true;
+        }
+
         if (player != null && playerPrepared
                 && (keyCode == KeyEvent.KEYCODE_1 || keyCode == KeyEvent.KEYCODE_NUMPAD_1)) {
             if (event == null || event.getRepeatCount() == 0) seekByMillis(-10000);
@@ -5378,11 +5993,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (event == null || event.getRepeatCount() == 0) seekByMillis(10000);
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
-            togglePlayback(); return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) { playNext(true); return true; }
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { playPrevious(); return true; }
         if (keyCode == KeyEvent.KEYCODE_BACK) { onBackPressed(); return true; }
         if (!showingNowPlaying && detailLevel == 0 && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             return super.onKeyDown(keyCode, event);

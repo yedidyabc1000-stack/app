@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v279-${{ github.ref }}
+  group: nagan-android44-v280-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,11 +70,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.7.9
+          tag_name: v2.8.0
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.7.9
+          name: נגן Android 4.4 – v2.8.0
           body: |
-            גרסה 2.7.9 – טעינה מוקדמת מוגבלת של שלוש העטיפות הבאות, נגן תחתון מרובע בצבע מהעטיפה, פס התקדמות רחב עם זמנים מתחתיו, סמלים אחידים וכותרות אמן ואלבום עם רקע עטיפה מטושטש.
+            גרסה 2.8.0 – דירוג מהיר לשירים ולאמנים, דירוג אמנים לפי תגית Artist, שילוב דירוגי אמנים בסופר מיקס ובסגנון שלך, טעינה מוקדמת וחסכונית יותר של עטיפות, ועמוד בית בשתי עמודות עם שורת שיר ונגן תחתון ברוחב מלא.
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
