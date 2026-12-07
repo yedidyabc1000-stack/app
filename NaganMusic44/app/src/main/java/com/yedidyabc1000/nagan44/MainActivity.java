@@ -127,6 +127,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final int REQUEST_EXPORT_BACKUP = 412;
     private static final int REQUEST_IMPORT_BACKUP = 413;
     private static final String LAST_SONG_ID_KEY = "last_song_id";
+    private static final String RECENT_SONG_IDS_KEY = "recent_song_ids_v1";
     private static final long LONG_TRACK_RESUME_THRESHOLD_MS = 20L * 60L * 1000L;
     private static final int CUSTOM_PLAYLIST_BASE = 1000;
     private static final int PLAYLIST_FAVORITES = 4;
@@ -270,7 +271,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private LinearLayout tabsRow;
     private ListView listView;
     private LinearLayout miniPlayer;
+    private ImageView miniArtwork;
+    private ScrollView homeScrollView;
+    private int homeScrollPosition = 0;
     private Bitmap currentBlurredArtwork;
+    private final android.util.LruCache<Long, Bitmap> thumbnailCache =
+            new android.util.LruCache<Long, Bitmap>(2 * 1024 * 1024) {
+        @Override protected int sizeOf(Long key, Bitmap bitmap) {
+            return bitmap == null ? 0 : bitmap.getByteCount();
+        }
+    };
     private TextView miniTitle;
     private TextView miniSubtitle;
     private ImageButton miniPlay;
@@ -1103,6 +1113,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         tabLoadToken++;
         browserEntriesCache.clear();
         artworkCache.evictAll();
+        thumbnailCache.evictAll();
         if (oldCurrent != null) {
             Song updated = byId.get(oldCurrent.id);
             if (updated == null) { releasePlayer(); currentSong = null; queue.clear(); queueIndex = -1; }
@@ -1177,52 +1188,137 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         showingNowPlaying = false;
         tabsScroll = null;
         tabsRow = null;
+
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(COLOR_BG);
 
-        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-        float screenHeightDp = metrics.heightPixels / metrics.density;
-        boolean compact = screenHeightDp < 600f;
-        int compactRowHeight = Math.max(48, Math.min(60, (int) ((screenHeightDp - 130f) / 6f)));
-        int pagePadding = compact ? 6 : 12;
+        ScrollView feed = new ScrollView(this);
+        feed.setFillViewport(false);
+        feed.setVerticalScrollBarEnabled(false);
+        feed.setSmoothScrollingEnabled(true);
+        homeScrollView = feed;
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(14), dp(pagePadding), dp(14), dp(pagePadding));
+        page.setPadding(dp(13), dp(10), dp(13), dp(14));
         page.setBackgroundColor(COLOR_BG);
 
-        TextView heading = text("הספרייה שלי", compact ? 20 : 23, COLOR_TEXT, true);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        header.setPadding(dp(3), 0, dp(3), dp(8));
+        TextView brand = text("NAGAN MUSIC", 12, COLOR_ACCENT, true);
+        brand.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        header.addView(brand, new LinearLayout.LayoutParams(-1, dp(20)));
+        TextView heading = text("המוזיקה שלך", 23, COLOR_TEXT, true);
         heading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(4), 0, dp(4), dp(compact ? 4 : 8));
-        page.addView(heading, new LinearLayout.LayoutParams(-1, dp(compact ? 32 : 42)));
+        header.addView(heading, new LinearLayout.LayoutParams(-1, dp(34)));
+        TextView subheading = text("כל מה שאתה אוהב, במקום אחד", 12, COLOR_SUB, false);
+        subheading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        header.addView(subheading, new LinearLayout.LayoutParams(-1, dp(20)));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(76)));
 
-        String currentTitle = currentSong == null ? "לא מתנגן שיר כרגע" : currentSong.title;
-        String currentArtist = currentSong == null ? "מתנגן עכשיו" : "מתנגן עכשיו · " + currentSong.artist;
-        addHomeRow(page, currentTitle, currentArtist, "", "♫", compact, compactRowHeight,
-                new Runnable() {
-                    @Override public void run() {
-                        activeTab = TAB_NOW_PLAYING;
-                        renderNowPlaying();
-                    }
-                });
-        String songsMeta = cachedSongCount >= 0 ? cachedSongCount + " שירים" : (loading ? "טוען ספרייה..." : allSongs.size() + " שירים");
-        addHomeRow(page, "שירים", "", songsMeta, "≡", compact, compactRowHeight,
-                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_SONGS, "שירים"); } });
+        if (currentSong != null) {
+            addHomeHeroCard(page, currentSong);
+        } else {
+            addHomeActionCard(page, "מתחילים להאזין", "פתח את ספריית השירים שלך",
+                    "♫", 0xff18345f, 0xff315f9b, new Runnable() {
+                @Override public void run() { openHomeCategory(TAB_SONGS, "שירים"); }
+            });
+        }
+
+        addHomeSectionTitle(page, "בשבילך", "מיקסים ותוכן שנבנים מתוך ההאזנות שלך");
+        addHomeActionCard(page, "סופר מיקס", "בחירה אישית לפי ההעדפות שלך",
+                "✦", 0xff39265f, 0xff65418a, new Runnable() {
+            @Override public void run() { openSuperMix(); }
+        });
+        addHomeActionCard(page, "הסגנון שלך", "שירים מהאמנים שאתה אוהב",
+                "♫", 0xff164b4c, 0xff24746f, new Runnable() {
+            @Override public void run() {
+                ArrayList<Song> songs = buildYourStyleSongs(true);
+                if (songs.size() == 0) {
+                    Toast.makeText(MainActivity.this,
+                            "עדיין אין מספיק דירוגים כדי לבנות את הסגנון שלך",
+                            Toast.LENGTH_LONG).show();
+                } else showTrackList("הסגנון שלך", songs);
+            }
+        });
+
+        ArrayList<Song> recentSongs = getRecentlyPlayedSongs(4);
+        if (recentSongs.size() > 0) {
+            addHomeSectionTitle(page, "האזנת לאחרונה", "חזרה מהירה לשירים שהפעלת");
+            for (int i = 0; i < recentSongs.size(); i++) {
+                addHomeSongRow(page, recentSongs.get(i), recentSongs, i);
+            }
+        } else {
+            ArrayList<Song> newest = getRecentlyAddedSongs(3);
+            if (newest.size() > 0) {
+                addHomeSectionTitle(page, "נוספו לאחרונה", "השירים האחרונים שנכנסו לספרייה");
+                for (int i = 0; i < newest.size(); i++) addHomeSongRow(page, newest.get(i), newest, i);
+            }
+        }
+
+        ArrayList<Song> favorites = buildHighlyRatedSongs(false);
+        if (favorites.size() > 0) {
+            Collections.sort(favorites, new Comparator<Song>() {
+                @Override public int compare(Song a, Song b) {
+                    int rating = getSongRating(b.id) - getSongRating(a.id);
+                    if (rating != 0) return rating;
+                    return getCount(b.id) - getCount(a.id);
+                }
+            });
+            if (favorites.size() > 3) favorites = new ArrayList<Song>(favorites.subList(0, 3));
+            addHomeSectionTitle(page, "השירים האהובים", "בחירות שקיבלו ממך דירוג גבוה");
+            for (int i = 0; i < favorites.size(); i++) addHomeSongRow(page, favorites.get(i), favorites, i);
+        } else {
+            ArrayList<Song> popular = getMostPlayedSongs(3);
+            if (popular.size() > 0) {
+                addHomeSectionTitle(page, "הכי מושמעים", "השירים שחוזרים אליהם שוב ושוב");
+                for (int i = 0; i < popular.size(); i++) addHomeSongRow(page, popular.get(i), popular, i);
+            }
+        }
+
+        addHomeSectionTitle(page, "הספרייה שלך", "כל המוזיקה המקומית שלך");
+        String songsMeta = cachedSongCount >= 0 ? cachedSongCount + " שירים"
+                : (loading ? "טוען ספרייה..." : allSongs.size() + " שירים");
+        int artistCount = cachedArtistCount;
         ArrayList<Entry> cachedArtists = browserEntriesCache.get(TAB_ARTISTS);
+        if (cachedArtists != null) artistCount = cachedArtists.size();
+        int albumCount = cachedAlbumCount;
         ArrayList<Entry> cachedAlbums = browserEntriesCache.get(TAB_ALBUMS);
-        int artistCount = cachedArtists != null ? cachedArtists.size() : cachedArtistCount;
-        String artistsMeta = artistCount >= 0 ? artistCount + " אמנים" : (loading ? "טוען..." : "0 אמנים");
-        addHomeRow(page, "אמנים", "", artistsMeta, "♬", compact, compactRowHeight,
-                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ARTISTS, "אמנים"); } });
-        int albumCount = cachedAlbums != null ? cachedAlbums.size() : cachedAlbumCount;
-        String albumsMeta = albumCount >= 0 ? albumCount + " אלבומים" : (loading ? "טוען..." : "0 אלבומים");
-        addHomeRow(page, "אלבומים", "", albumsMeta, "▤", compact, compactRowHeight,
-                new Runnable() { @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); } });
-        addHomeRow(page, "פלייליסטים", "", customPlaylists.size() + " רשימות אישיות", "☰", compact, compactRowHeight,
-                new Runnable() { @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); } });
+        if (cachedAlbums != null) albumCount = cachedAlbums.size();
 
-        root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1f));
+        addHomeCategoryCard(page, "שירים", songsMeta, "♫",
+                0xff18365f, 0xff285b96, new Runnable() {
+            @Override public void run() { if (!loading) openHomeCategory(TAB_SONGS, "שירים"); }
+        });
+        addHomeCategoryCard(page, "אמנים", artistCount >= 0 ? artistCount + " אמנים" : "אמנים",
+                "♬", 0xff3a2b5b, 0xff63447c, new Runnable() {
+            @Override public void run() { if (!loading) openHomeCategory(TAB_ARTISTS, "אמנים"); }
+        });
+        addHomeCategoryCard(page, "אלבומים", albumCount >= 0 ? albumCount + " אלבומים" : "אלבומים",
+                "▤", 0xff654027, 0xff94613b, new Runnable() {
+            @Override public void run() { if (!loading) openHomeCategory(TAB_ALBUMS, "אלבומים"); }
+        });
+        addHomeCategoryCard(page, "פלייליסטים", customPlaylists.size() + " רשימות אישיות",
+                "☷", 0xff17494c, 0xff286b70, new Runnable() {
+            @Override public void run() { openHomeCategory(TAB_PLAYLISTS, "פלייליסטים"); }
+        });
+
+        feed.addView(page, new ScrollView.LayoutParams(-1, -2));
+        root.addView(feed, new LinearLayout.LayoutParams(-1, 0, 1f));
+        miniPlayer = createMiniPlayer();
+        root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
         setContentView(root);
+        feed.post(new Runnable() {
+            @Override public void run() {
+                if (homeScrollPosition > 0) feed.scrollTo(0, homeScrollPosition);
+                View first = page.getChildAt(1);
+                if (first != null && !first.hasFocus()) first.requestFocus();
+            }
+        });
+        animateScreenEntrance(root);
     }
 
 
@@ -1258,7 +1354,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 new Runnable() { @Override public void run() { launchBackupImport(); } });
         scroll.addView(page);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        miniPlayer = createMiniPlayer();
+        root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
         setContentView(root);
+        animateScreenEntrance(root);
     }
     private void addSettingsActionRow(LinearLayout page, String heading, String subtitle, final Runnable action) {
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL); row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1697,7 +1796,342 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         page.addView(card, params);
     }
 
+
+
+    private void addHomeSectionTitle(LinearLayout page, String title, String subtitle) {
+        LinearLayout heading = new LinearLayout(this);
+        heading.setOrientation(LinearLayout.VERTICAL);
+        heading.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        heading.setPadding(dp(2), dp(9), dp(2), dp(5));
+        TextView name = text(title, 17, COLOR_TEXT, true);
+        name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        heading.addView(name, new LinearLayout.LayoutParams(-1, dp(25)));
+        if (subtitle != null && subtitle.length() > 0) {
+            TextView detail = text(subtitle, 11, COLOR_SUB, false);
+            detail.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            heading.addView(detail, new LinearLayout.LayoutParams(-1, dp(18)));
+        }
+        page.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void addHomeHeroCard(LinearLayout page, final Song song) {
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(12), dp(10), dp(12), dp(10));
+        hero.setBackgroundDrawable(roundedGradientSurface(0xff17345e, 0xff315d91, COLOR_ACCENT, 18));
+        hero.setFocusable(true);
+        hero.setClickable(true);
+
+        RoundImageView art = new RoundImageView(this);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.setImageResource(R.drawable.albumart_mp_unknown_new);
+        art.setTag(Long.valueOf(song.id));
+        hero.addView(art, new LinearLayout.LayoutParams(dp(70), dp(70)));
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        labels.setPadding(dp(10), 0, dp(4), 0);
+        TextView eyebrow = text("המשך האזנה", 11, 0xffbdd5ff, true);
+        eyebrow.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(eyebrow, new LinearLayout.LayoutParams(-1, dp(18)));
+        TextView name = text(displaySongTitle(song.title), 16, 0xffffffff, true);
+        name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(name, new LinearLayout.LayoutParams(-1, dp(25)));
+        TextView artist = text(song.artist, 12, 0xffd7e5fa, false);
+        artist.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(artist, new LinearLayout.LayoutParams(-1, dp(20)));
+        TextView action = text("פתיחת הנגן  ‹", 11, 0xffa9c9ff, true);
+        action.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(action, new LinearLayout.LayoutParams(-1, dp(19)));
+        hero.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        hero.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(0xff244b7a, 0xff3d73b1, 0xff9cc4ff, 18)
+                        : roundedGradientSurface(0xff17345e, 0xff315d91, COLOR_ACCENT, 18));
+                view.animate().scaleX(focused ? 1.015f : 1f)
+                        .scaleY(focused ? 1.015f : 1f).setDuration(130L).start();
+            }
+        });
+        hero.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+                activeTab = TAB_NOW_PLAYING;
+                renderNowPlaying();
+            }
+        });
+        hero.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View view) {
+                showSongActions(song);
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(96));
+        params.bottomMargin = dp(6);
+        page.addView(hero, params);
+        loadThumbnailAsync(song, art);
+    }
+
+    private void addHomeActionCard(LinearLayout page, String title, String subtitle,
+                                   String symbol, final int startColor, final int endColor,
+                                   final Runnable action) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        card.setPadding(dp(13), dp(7), dp(13), dp(7));
+        card.setBackgroundDrawable(roundedGradientSurface(startColor, endColor, 0, 16));
+        card.setFocusable(true);
+        card.setClickable(true);
+
+        TextView icon = text(symbol, 24, 0xffffffff, true);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackgroundDrawable(roundRect(0x2affffff, 13));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(43), dp(43)));
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        labels.setPadding(dp(10), 0, dp(3), 0);
+        TextView name = text(title, 15, 0xffffffff, true);
+        name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(name, new LinearLayout.LayoutParams(-1, dp(22)));
+        TextView detail = text(subtitle, 11, 0xffe0e9f6, false);
+        detail.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(detail, new LinearLayout.LayoutParams(-1, dp(19)));
+        card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView arrow = text("‹", 22, 0xffffffff, true);
+        arrow.setGravity(Gravity.CENTER);
+        card.addView(arrow, new LinearLayout.LayoutParams(dp(20), -1));
+
+        card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(endColor, startColor, 0xffa9c9ff, 16)
+                        : roundedGradientSurface(startColor, endColor, 0, 16));
+                view.animate().scaleX(focused ? 1.012f : 1f)
+                        .scaleY(focused ? 1.012f : 1f).setDuration(130L).start();
+            }
+        });
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+                action.run();
+            }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(61));
+        params.bottomMargin = dp(6);
+        page.addView(card, params);
+    }
+
+    private void addHomeCategoryCard(LinearLayout page, String title, String subtitle,
+                                    String symbol, int startColor, int endColor,
+                                    Runnable action) {
+        addHomeActionCard(page, title, subtitle, symbol, startColor, endColor, action);
+    }
+
+    private void addHomeSongRow(LinearLayout page, final Song song,
+                                final ArrayList<Song> playQueue, final int queuePosition) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        row.setPadding(dp(9), dp(6), dp(9), dp(6));
+        row.setBackgroundDrawable(roundedGradientSurface(COLOR_ROW,
+                nightMode ? 0xff111d33 : 0xffedf3ff,
+                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 13));
+        row.setFocusable(true);
+        row.setClickable(true);
+
+        RoundImageView art = new RoundImageView(this);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.setImageResource(R.drawable.albumart_mp_unknown_new);
+        art.setTag(Long.valueOf(song.id));
+        row.addView(art, new LinearLayout.LayoutParams(dp(47), dp(47)));
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        labels.setPadding(dp(10), 0, dp(4), 0);
+        TextView name = text(displaySongTitle(song.title), 14, COLOR_TEXT, true);
+        name.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(name, new LinearLayout.LayoutParams(-1, dp(22)));
+        TextView artist = text(song.artist, 11, COLOR_SUB, false);
+        artist.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(artist, new LinearLayout.LayoutParams(-1, dp(18)));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView play = text("▶", 15, COLOR_ACCENT, true);
+        play.setGravity(Gravity.CENTER);
+        row.addView(play, new LinearLayout.LayoutParams(dp(25), -1));
+
+        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 13)
+                        : roundedGradientSurface(COLOR_ROW,
+                                nightMode ? 0xff111d33 : 0xffedf3ff,
+                                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 13));
+                view.animate().scaleX(focused ? 1.01f : 1f)
+                        .scaleY(focused ? 1.01f : 1f).setDuration(120L).start();
+            }
+        });
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
+                startTrack(new ArrayList<Song>(playQueue), queuePosition, false);
+            }
+        });
+        row.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View view) {
+                showSongActions(song);
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(61));
+        params.bottomMargin = dp(5);
+        page.addView(row, params);
+        loadThumbnailAsync(song, art);
+    }
+
+    private ArrayList<Song> getRecentlyPlayedSongs(int limit) {
+        ArrayList<Song> result = new ArrayList<Song>();
+        String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(RECENT_SONG_IDS_KEY, "");
+        if (saved == null || saved.length() == 0) return result;
+        String[] values = saved.split(",");
+        for (String value : values) {
+            if (result.size() >= limit) break;
+            long id;
+            try { id = Long.parseLong(value.trim()); }
+            catch (NumberFormatException ignored) { continue; }
+            for (Song song : allSongs) {
+                if (song.id == id) { result.add(song); break; }
+            }
+        }
+        return result;
+    }
+
+    private ArrayList<Song> getRecentlyAddedSongs(int limit) {
+        ArrayList<Song> songs = new ArrayList<Song>(allSongs);
+        Collections.sort(songs, new Comparator<Song>() {
+            @Override public int compare(Song a, Song b) {
+                if (a.dateAdded == b.dateAdded) return 0;
+                return a.dateAdded < b.dateAdded ? 1 : -1;
+            }
+        });
+        if (songs.size() > limit) return new ArrayList<Song>(songs.subList(0, limit));
+        return songs;
+    }
+
+    private ArrayList<Song> getMostPlayedSongs(int limit) {
+        ArrayList<Song> songs = new ArrayList<Song>();
+        for (Song song : allSongs) if (getCount(song.id) > 0) songs.add(song);
+        Collections.sort(songs, new Comparator<Song>() {
+            @Override public int compare(Song a, Song b) {
+                int plays = getCount(b.id) - getCount(a.id);
+                if (plays != 0) return plays;
+                return getSongRating(b.id) - getSongRating(a.id);
+            }
+        });
+        if (songs.size() > limit) return new ArrayList<Song>(songs.subList(0, limit));
+        return songs;
+    }
+
+    private void markSongRecentlyPlayed(Song song) {
+        if (song == null) return;
+        android.content.SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String saved = preferences.getString(RECENT_SONG_IDS_KEY, "");
+        ArrayList<String> ids = new ArrayList<String>();
+        ids.add(String.valueOf(song.id));
+        if (saved != null && saved.length() > 0) {
+            for (String value : saved.split(",")) {
+                String clean = value.trim();
+                if (clean.length() == 0 || clean.equals(String.valueOf(song.id)) || ids.contains(clean)) continue;
+                ids.add(clean);
+                if (ids.size() >= 12) break;
+            }
+        }
+        StringBuilder joined = new StringBuilder();
+        for (String id : ids) {
+            if (joined.length() > 0) joined.append(",");
+            joined.append(id);
+        }
+        preferences.edit().putString(RECENT_SONG_IDS_KEY, joined.toString()).apply();
+    }
+
+    private Song representativeSongForEntry(Entry entry) {
+        if (entry == null) return null;
+        if (entry.song != null) return entry.song;
+        if (entry.songs != null && entry.songs.size() > 0) return entry.songs.get(0);
+        return null;
+    }
+
+    private void loadThumbnailAsync(final Song song, final ImageView target) {
+        if (song == null || target == null || artworkExecutor.isShutdown()) return;
+        target.setTag(Long.valueOf(song.id));
+        Bitmap cached = thumbnailCache.get(song.id);
+        if (cached != null && !cached.isRecycled()) {
+            target.setImageBitmap(cached);
+            return;
+        }
+        target.setImageResource(R.drawable.albumart_mp_unknown_new);
+        try {
+            artworkExecutor.submit(new Runnable() {
+                @Override public void run() {
+                    Bitmap source = null;
+                    Bitmap thumbnail = null;
+                    try {
+                        source = loadArtwork(song);
+                        if (source != null && !source.isRecycled()) {
+                            int maxSide = 144;
+                            float scale = Math.min(1f, maxSide /
+                                    (float) Math.max(source.getWidth(), source.getHeight()));
+                            if (scale < 1f) {
+                                int width = Math.max(1, Math.round(source.getWidth() * scale));
+                                int height = Math.max(1, Math.round(source.getHeight() * scale));
+                                thumbnail = Bitmap.createScaledBitmap(source, width, height, true);
+                            } else thumbnail = source;
+                            if (thumbnail != null && !thumbnail.isRecycled()) {
+                                thumbnailCache.put(song.id, thumbnail);
+                            }
+                        }
+                    } catch (RuntimeException error) {
+                        Log.w(TAG, "Could not create a library thumbnail for " + song.id, error);
+                    } catch (OutOfMemoryError memoryError) {
+                        Log.w(TAG, "Not enough memory for a library thumbnail", memoryError);
+                        thumbnailCache.evictAll();
+                    }
+                    final Bitmap result = thumbnail;
+                    if (result == null || Thread.currentThread().isInterrupted()) return;
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            Object tag = target.getTag();
+                            if (!isFinishing() && tag instanceof Long
+                                    && ((Long) tag).longValue() == song.id
+                                    && target.getParent() != null) {
+                                target.setImageBitmap(result);
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not queue library thumbnail", error);
+        }
+    }
+
+    private void animateScreenEntrance(View view) {
+        if (view == null || Build.VERSION.SDK_INT < 12) return;
+        view.setAlpha(0.96f);
+        view.animate().alpha(1f).setDuration(170L).start();
+    }
+
     private void openHomeCategory(int tab, String title) {
+        if (homeScrollView != null) homeScrollPosition = homeScrollView.getScrollY();
         activeTab = tab;
         detailLevel = 0;
         navigationStack.clear();
@@ -1747,9 +2181,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         listView = new ListView(this);
         listView.setCacheColorHint(0x00000000);
         listView.setBackgroundColor(COLOR_BG);
-        listView.setDivider(new android.graphics.drawable.ColorDrawable(
-                nightMode ? COLOR_BG : 0xffd8d8d8));
-        listView.setDividerHeight(1);
+        listView.setDivider(new android.graphics.drawable.ColorDrawable(COLOR_BG));
+        listView.setDividerHeight(dp(6));
         listView.setSelector(createRowSelector());
         listView.setFocusable(true);
         listView.setFocusableInTouchMode(true);
@@ -1850,8 +2283,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         });
 
         miniPlayer = createMiniPlayer();
-        if (currentSong != null) root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(57)));
+        root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
         setContentView(root);
+        animateScreenEntrance(root);
         updateTabs();
         listView.requestFocus();
         if (selectedPosition >= 0 && selectedPosition < (adapter == null ? 0 : adapter.getCount())) listView.setSelection(selectedPosition + listView.getHeaderViewsCount());
@@ -2894,31 +3328,63 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), 0, dp(8), 0);
-        if (currentBlurredArtwork != null && !currentBlurredArtwork.isRecycled()) {
-            bar.setBackgroundDrawable(new DarkArtworkDrawable(currentBlurredArtwork));
-        } else {
-            bar.setBackgroundColor(COLOR_BAR);
+        bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        bar.setPadding(dp(9), dp(5), dp(9), dp(5));
+        bar.setBackgroundDrawable(roundedGradientSurface(COLOR_BAR,
+                nightMode ? 0xff101d34 : 0xffedf3ff,
+                nightMode ? 0xff273d61 : 0xffd5e2f8, 13));
+        bar.setFocusable(true);
+        bar.setClickable(true);
+
+        miniArtwork = new RoundImageView(this);
+        miniArtwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+        if (currentSong != null) {
+            miniArtwork.setTag(Long.valueOf(currentSong.id));
+            loadThumbnailAsync(currentSong, miniArtwork);
         }
-        miniPlay = new ImageButton(this);
-        miniPlay.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        miniPlay.setImageResource(isPlaying() ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
-        miniPlay.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        miniPlay.setPadding(dp(7), dp(5), dp(7), dp(5));
-        miniPlay.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { togglePlayback(); }
-        });
-        bar.addView(miniPlay, new LinearLayout.LayoutParams(dp(42), -1));
+        bar.addView(miniArtwork, new LinearLayout.LayoutParams(dp(45), dp(45)));
+
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.VERTICAL);
         labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        miniTitle = text(currentSong == null ? "לא מתנגן שיר" : displaySongTitle(currentSong.title), 13, 0xffffffff, true);
-        miniSubtitle = text(currentSong == null ? "" : currentSong.artist, 11, 0xffcccccc, false);
-        labels.addView(miniTitle, new LinearLayout.LayoutParams(-1, -2));
-        labels.addView(miniSubtitle, new LinearLayout.LayoutParams(-1, -2));
-        bar.addView(labels, new LinearLayout.LayoutParams(0, -1, 1));
+        labels.setPadding(dp(10), 0, dp(4), 0);
+        miniTitle = text(currentSong == null ? "בחר שיר להתחלה"
+                : displaySongTitle(currentSong.title), 13, COLOR_TEXT, true);
+        miniSubtitle = text(currentSong == null ? "הספרייה האישית שלך" : currentSong.artist,
+                11, COLOR_SUB, false);
+        miniTitle.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        miniSubtitle.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        labels.addView(miniTitle, new LinearLayout.LayoutParams(-1, dp(21)));
+        labels.addView(miniSubtitle, new LinearLayout.LayoutParams(-1, dp(18)));
+        bar.addView(labels, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        miniPlay = new ImageButton(this);
+        miniPlay.setBackgroundDrawable(roundRect(COLOR_ACCENT, 22));
+        miniPlay.setImageResource(isPlaying() ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
+        miniPlay.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        miniPlay.setPadding(dp(9), dp(8), dp(9), dp(8));
+        miniPlay.setFocusable(true);
+        miniPlay.setContentDescription("הפעל או השהה");
+        miniPlay.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { togglePlayback(); }
+        });
+        bar.addView(miniPlay, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        bar.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View view, boolean focused) {
+                view.setBackgroundDrawable(focused
+                        ? roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 13)
+                        : roundedGradientSurface(COLOR_BAR,
+                                nightMode ? 0xff101d34 : 0xffedf3ff,
+                                nightMode ? 0xff273d61 : 0xffd5e2f8, 13));
+            }
+        });
         bar.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { renderNowPlaying(); }
+            @Override public void onClick(View view) {
+                if (currentSong != null) renderNowPlaying();
+                else openHomeCategory(TAB_SONGS, "שירים");
+            }
         });
         return bar;
     }
@@ -3041,6 +3507,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(nowPlayingRoot);
+        animateScreenEntrance(nowPlayingRoot);
         loadArtworkAsync(currentSong, nowArt);
         updatePlayerButtons();
     }
@@ -3933,8 +4400,24 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void updateMiniPlayerText() {
-        if (miniTitle != null) miniTitle.setText(currentSong == null ? "לא מתנגן שיר" : displaySongTitle(currentSong.title));
-        if (miniSubtitle != null) miniSubtitle.setText(currentSong == null ? "" : currentSong.artist);
+        if (miniTitle != null) {
+            miniTitle.setText(currentSong == null ? "בחר שיר להתחלה" : displaySongTitle(currentSong.title));
+        }
+        if (miniSubtitle != null) {
+            miniSubtitle.setText(currentSong == null ? "הספרייה האישית שלך" : currentSong.artist);
+        }
+        if (miniArtwork != null) {
+            if (currentSong == null) {
+                miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+                miniArtwork.setTag(null);
+            } else {
+                Object tag = miniArtwork.getTag();
+                if (!(tag instanceof Long) || ((Long) tag).longValue() != currentSong.id) {
+                    miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+                    loadThumbnailAsync(currentSong, miniArtwork);
+                }
+            }
+        }
     }
 
     private boolean setSongDataSource(MediaPlayer target, Song song) throws Exception {
@@ -4030,6 +4513,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (queueIndex < 0 || queueIndex >= queue.size()) return;
         releasePlayer();
         currentSong = queue.get(queueIndex);
+        markSongRecentlyPlayed(currentSong);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(LAST_SONG_ID_KEY, currentSong.id).apply();
         lastResumeSaveRealtime = 0L;
         updateRemoteMetadata(null);
@@ -4740,6 +5224,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         unregisterMediaObserver(); handler.removeCallbacks(scanChangedMedia);
         handler.removeCallbacks(progressRunnable);
         artworkRequestToken++;
+        thumbnailCache.evictAll();
         if (pendingArtworkTask != null) pendingArtworkTask.cancel(true);
         artworkExecutor.shutdownNow();
         releasePlayer();
@@ -4804,32 +5289,63 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View convertView, ViewGroup parent) {
             LinearLayout row;
+            ImageView cover;
+            LinearLayout labels;
             TextView title;
             TextView subtitle;
-            if (convertView instanceof LinearLayout) {
+            if (convertView instanceof LinearLayout && ((LinearLayout) convertView).getChildCount() == 3
+                    && ((LinearLayout) convertView).getChildAt(0) instanceof ImageView
+                    && ((LinearLayout) convertView).getChildAt(1) instanceof LinearLayout) {
                 row = (LinearLayout) convertView;
-                title = (TextView) row.getChildAt(0);
-                subtitle = (TextView) row.getChildAt(1);
+                cover = (ImageView) row.getChildAt(0);
+                labels = (LinearLayout) row.getChildAt(1);
+                title = (TextView) labels.getChildAt(0);
+                subtitle = (TextView) labels.getChildAt(1);
             } else {
                 row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-                row.setPadding(dp(12), dp(8), dp(12), dp(8));
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(9), dp(6), dp(9), dp(6));
                 row.setBackgroundDrawable(createRowSelector());
+                row.setMinimumHeight(dp(64));
                 row.setFocusable(false);
-                title = text("", 18, COLOR_TEXT, true);
-                title.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-                subtitle = text("", 13, COLOR_SUB, false);
-                subtitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-                row.addView(title, new LinearLayout.LayoutParams(-1, -2));
-                row.addView(subtitle, new LinearLayout.LayoutParams(-1, -2));
+
+                RoundImageView artwork = new RoundImageView(MainActivity.this);
+                artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                artwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+                cover = artwork;
+                row.addView(cover, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+                labels = new LinearLayout(MainActivity.this);
+                labels.setOrientation(LinearLayout.VERTICAL);
+                labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+                labels.setPadding(dp(10), 0, dp(5), 0);
+                title = text("", 16, COLOR_TEXT, true);
+                title.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+                subtitle = text("", 11, COLOR_SUB, false);
+                subtitle.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+                labels.addView(title, new LinearLayout.LayoutParams(-1, dp(23)));
+                labels.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(18)));
+                row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+                TextView arrow = text("‹", 21, COLOR_ACCENT, true);
+                arrow.setGravity(Gravity.CENTER);
+                row.addView(arrow, new LinearLayout.LayoutParams(dp(20), -1));
             }
             Entry entry = entries.get(position);
             title.setText(entry.title);
             String sub = entry.subtitle;
-            if (entry.type == Entry.TYPE_SONG && currentSong != null && currentSong.id == entry.song.id) sub = "מתנגן עכשיו  •  " + currentSong.artist;
+            if (entry.type == Entry.TYPE_SONG && currentSong != null && currentSong.id == entry.song.id) {
+                sub = "מתנגן עכשיו  •  " + currentSong.artist;
+            }
             if (sub == null || sub.length() == 0) sub = " ";
             subtitle.setText(sub);
+
+            Song representative = representativeSongForEntry(entry);
+            cover.setImageResource(R.drawable.albumart_mp_unknown_new);
+            if (representative != null) loadThumbnailAsync(representative, cover);
+            else cover.setTag(null);
+
             row.setSelected(position == selectedPosition);
             return row;
         }
