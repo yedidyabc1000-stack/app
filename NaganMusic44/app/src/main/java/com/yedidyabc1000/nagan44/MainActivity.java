@@ -1131,6 +1131,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return value.trim();
     }
 
+    private GradientDrawable roundedGradientSurface(int startColor, int endColor, int strokeColor, int radiusDp) {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{startColor, endColor});
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) drawable.setStroke(dp(1), strokeColor);
+        return drawable;
+    }
+
     private GradientDrawable roundedSurface(int fillColor, int strokeColor, int radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
@@ -1143,13 +1152,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private StateListDrawable createRowSelector() {
         StateListDrawable selector = new StateListDrawable();
         selector.addState(new int[]{android.R.attr.state_pressed},
-                roundedSurface(COLOR_FOCUS_PRESSED, COLOR_ACCENT, 15));
+                roundedGradientSurface(COLOR_FOCUS_PRESSED, COLOR_BAR, COLOR_ACCENT, 15));
         selector.addState(new int[]{android.R.attr.state_focused},
-                roundedSurface(COLOR_FOCUS, COLOR_ACCENT, 15));
+                roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 15));
         selector.addState(new int[]{android.R.attr.state_selected},
-                roundedSurface(COLOR_FOCUS, COLOR_ACCENT, 15));
+                roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 15));
         selector.addState(new int[]{},
-                roundedSurface(COLOR_ROW, nightMode ? 0xff293a30 : 0xffdce9e0, 15));
+                roundedGradientSurface(COLOR_ROW, nightMode ? 0xff111d33 : 0xffedf3ff,
+                        nightMode ? 0xff2b3d60 : 0xffd8e4fa, 15));
         return selector;
     }
 
@@ -1586,27 +1596,27 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void applyThemePalette() {
         if (nightMode) {
-            // Deep charcoal with a calm emerald accent.
-            COLOR_DARK = 0xff101914;
-            COLOR_BAR = 0xff17231c;
-            COLOR_ACCENT = 0xff4bd39a;
-            COLOR_BG = 0xff0b110d;
-            COLOR_ROW = 0xff17211b;
-            COLOR_TEXT = 0xfff1f7f3;
-            COLOR_SUB = 0xffa5b5aa;
-            COLOR_FOCUS = 0xff203d2e;
-            COLOR_FOCUS_PRESSED = 0xff2b5940;
+            // Dark navy surfaces with restrained blue and indigo highlights.
+            COLOR_DARK = 0xff0b1425;
+            COLOR_BAR = 0xff172746;
+            COLOR_ACCENT = 0xff69a4ff;
+            COLOR_BG = 0xff0a1120;
+            COLOR_ROW = 0xff16233d;
+            COLOR_TEXT = 0xfff2f6ff;
+            COLOR_SUB = 0xffa9b8d5;
+            COLOR_FOCUS = 0xff213b67;
+            COLOR_FOCUS_PRESSED = 0xff2b5794;
         } else {
-            // Clean light surface, keeping the same green identity.
-            COLOR_DARK = 0xff17271e;
-            COLOR_BAR = 0xff22372a;
-            COLOR_ACCENT = 0xff198653;
-            COLOR_BG = 0xfff2f7f3;
+            // Matching light surfaces with a clear blue accent.
+            COLOR_DARK = 0xff19345f;
+            COLOR_BAR = 0xff244a83;
+            COLOR_ACCENT = 0xff286be6;
+            COLOR_BG = 0xfff1f5fd;
             COLOR_ROW = 0xffffffff;
-            COLOR_TEXT = 0xff1b2920;
-            COLOR_SUB = 0xff6b7b70;
-            COLOR_FOCUS = 0xffe0f1e6;
-            COLOR_FOCUS_PRESSED = 0xffcce8d6;
+            COLOR_TEXT = 0xff17263e;
+            COLOR_SUB = 0xff62748f;
+            COLOR_FOCUS = 0xffe1ebff;
+            COLOR_FOCUS_PRESSED = 0xffcbdcff;
         }
     }
 
@@ -1628,13 +1638,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         card.setPadding(dp(compact ? 10 : 13), dp(compact ? 5 : 8),
                 dp(compact ? 10 : 13), dp(compact ? 5 : 8));
-        card.setBackgroundDrawable(roundedSurface(COLOR_ROW, nightMode ? 0xff293a30 : 0xffdce9e0, 16));
+        card.setBackgroundDrawable(roundedGradientSurface(COLOR_ROW,
+                nightMode ? 0xff111d33 : 0xffedf3ff,
+                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 16));
         card.setFocusable(true);
         card.setClickable(true);
 
         TextView icon = text(symbol, compact ? 22 : 25, COLOR_ACCENT, true);
         icon.setGravity(Gravity.CENTER);
-        icon.setBackgroundDrawable(roundRect(nightMode ? 0xff21392b : 0xffe2f2e8, 13));
+        icon.setBackgroundDrawable(roundRect(nightMode ? 0xff20395f : 0xffe3edff, 13));
         int iconSize = compact ? Math.max(34, compactRowHeight - 16) : 46;
         card.addView(icon, new LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)));
 
@@ -1669,8 +1681,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackgroundDrawable(roundedSurface(hasFocus ? COLOR_FOCUS : COLOR_ROW,
-                        hasFocus ? COLOR_ACCENT : (nightMode ? 0xff293a30 : 0xffdce9e0), 16));
+                v.setBackgroundDrawable(hasFocus
+                        ? roundedGradientSurface(COLOR_FOCUS, COLOR_BAR, COLOR_ACCENT, 16)
+                        : roundedGradientSurface(COLOR_ROW,
+                                nightMode ? 0xff111d33 : 0xffedf3ff,
+                                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 16));
                 v.setSelected(hasFocus);
             }
         });
@@ -2931,8 +2946,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         nowArt.setScaleX(isPlaying() ? 1f : 0.94f);
         nowArt.setScaleY(isPlaying() ? 1f : 0.94f);
         nowArt.setImageResource(R.drawable.albumart_mp_unknown_new);
-        artHolder.setBackgroundDrawable(roundedSurface(COLOR_ROW,
-                nightMode ? 0xff293a30 : 0xffdce9e0, 18));
+        artHolder.setBackgroundDrawable(roundedGradientSurface(COLOR_ROW,
+                nightMode ? 0xff111d33 : 0xffedf3ff,
+                nightMode ? 0xff2b3d60 : 0xffd8e4fa, 18));
         artHolder.addView(nowArt, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(-1, 0, 1.02f);
         artParams.topMargin = dp(10);
