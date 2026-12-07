@@ -90,12 +90,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload v2.7.9 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+          gh release upload v2.8.0 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.7.9-debug-apk
+          name: nagan-android44-2.8.0-debug-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

@@ -3796,21 +3796,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
 
 
-    private LinkedHashMap<String, Song> buildRegularArtistRepresentativeMap() {
-        LinkedHashMap<String, Song> representatives = new LinkedHashMap<String, Song>();
-        for (Song song : allSongs) {
-            for (String artist : splitArtists(regularArtistCreditForRating(song))) {
-                String key = normalizeArtistRatingName(artist);
-                if (key.length() == 0 || "אמן לא ידוע".equals(key)
-                        || "<unknown>".equalsIgnoreCase(key)) continue;
-                if (!representatives.containsKey(key)) representatives.put(key, song);
-            }
-        }
-        return representatives;
-    }
-
-
-
     private Map<String, ArrayList<Song>> artistIndex() { return artistIndex(allSongs); }
 
     private Map<String, ArrayList<Song>> artistIndex(List<Song> sourceSongs) {
