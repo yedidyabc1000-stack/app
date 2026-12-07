@@ -32,7 +32,6 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.util.Log;
 import android.media.AudioManager;
-import android.media.audiofx.Equalizer;
 import android.media.MediaPlayer;
 import android.media.MediaMetadataRetriever;
 import android.media.RemoteControlClient;
@@ -128,7 +127,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final int REQUEST_EXPORT_BACKUP = 412;
     private static final int REQUEST_IMPORT_BACKUP = 413;
     private static final String LAST_SONG_ID_KEY = "last_song_id";
-    private static final String VOICE_CLARITY_KEY = "voice_clarity_enabled";
     private static final long LONG_TRACK_RESUME_THRESHOLD_MS = 20L * 60L * 1000L;
     private static final int CUSTOM_PLAYLIST_BASE = 1000;
     private static final int PLAYLIST_FAVORITES = 4;
@@ -145,7 +143,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int COLOR_SUB = 0xff777777;
     private static final String PREFS = "nagan_player_stats";
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
-    private static final String COLOR_THEME_KEY = "color_theme_enabled";
     private static final String LIBRARY_CACHE_KEY = "library_cache_v4";
     private static final String LIBRARY_SONG_COUNT_KEY = "library_song_count";
     private static final String LIBRARY_ARTIST_COUNT_KEY = "library_artist_count";
@@ -248,18 +245,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int repeatMode = 0; // 0=off, 1=all, 2=one
     private boolean shuffle = false;
     private boolean loading = false;
+    private boolean backupOperationRunning = false;
     private boolean showingNowPlaying = false;
     private boolean showingSettings = false;
     private boolean softLeftKeyConsumed = false;
-    private boolean launchRestorePending = true;
-    private boolean voiceClarityEnabled = false;
     private long lastResumeSaveRealtime = 0L;
-    private Equalizer voiceEqualizer;
     private int detailLevel = 0;
     private String detailTitle = "";
     private int selectedPosition = 0;
     private boolean nightMode = false;
-    private boolean colorfulTheme = true;
     private int cachedSongCount = -1;
     private int cachedArtistCount = -1;
     private int cachedAlbumCount = -1;
@@ -398,8 +392,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         nightMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY, false);
-        colorfulTheme = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(COLOR_THEME_KEY, true);
-        voiceClarityEnabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(VOICE_CLARITY_KEY, false);
         cachedSongCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_SONG_COUNT_KEY, -1);
         cachedArtistCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
         cachedAlbumCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
@@ -1131,10 +1123,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private StateListDrawable createRowSelector() {
         StateListDrawable selector = new StateListDrawable();
-        selector.addState(new int[]{android.R.attr.state_pressed}, createHomeCardBackground(true));
-        selector.addState(new int[]{android.R.attr.state_focused}, createHomeCardBackground(true));
-        selector.addState(new int[]{android.R.attr.state_selected}, createHomeCardBackground(true));
-        selector.addState(new int[]{}, createHomeCardBackground(false));
+        selector.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(COLOR_FOCUS_PRESSED));
+        selector.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(COLOR_FOCUS));
+        selector.addState(new int[]{android.R.attr.state_selected}, new ColorDrawable(COLOR_FOCUS));
+        selector.addState(new int[]{}, new ColorDrawable(COLOR_ROW));
         return selector;
     }
 
@@ -1154,7 +1146,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         tabsRow = null;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundDrawable(createAppBackground());
+        root.setBackgroundColor(COLOR_BG);
 
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         float screenHeightDp = metrics.heightPixels / metrics.density;
@@ -1164,23 +1156,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(14), dp(pagePadding), dp(14), dp(pagePadding));
-        page.setBackgroundDrawable(createAppBackground());
+        page.setBackgroundColor(COLOR_BG);
 
-        TextView heading = text("הספרייה שלי", compact ? 22 : 25, COLOR_TEXT, true);
+        TextView heading = text("הספרייה שלי", compact ? 20 : 23, COLOR_TEXT, true);
         heading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         heading.setPadding(dp(4), 0, dp(4), dp(compact ? 4 : 8));
-        page.addView(heading, new LinearLayout.LayoutParams(-1, dp(compact ? 34 : 46)));
-        if (colorfulTheme) {
-            GradientDrawable accentLine = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{COLOR_ACCENT, 0xffa78bfa, 0xffffb37b});
-            accentLine.setCornerRadius(dp(2));
-            LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(76), dp(3));
-            accentParams.gravity = Gravity.RIGHT;
-            accentParams.bottomMargin = dp(8);
-            View accent = new View(this);
-            accent.setBackgroundDrawable(accentLine);
-            page.addView(accent, accentParams);
-        }
+        page.addView(heading, new LinearLayout.LayoutParams(-1, dp(compact ? 32 : 42)));
 
         String currentTitle = currentSong == null ? "לא מתנגן שיר כרגע" : currentSong.title;
         String currentArtist = currentSong == null ? "מתנגן עכשיו" : "מתנגן עכשיו · " + currentSong.artist;
@@ -1213,30 +1194,34 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
 
     private void renderAfterLibraryLoad() {
-        if (launchRestorePending) { launchRestorePending = false; if (currentSong != null) { activeTab = TAB_NOW_PLAYING; renderNowPlaying(); return; } }
         if (showingSettings) renderSettings(); else if (showingNowPlaying && currentSong != null) renderNowPlaying(); else renderBrowser();
     }
     private void renderSettings() {
-        showingSettings = true; showingNowPlaying = false;
-        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundDrawable(createAppBackground());
-        TextView heading = text("הגדרות", 20, COLOR_TEXT, true); heading.setPadding(dp(16), 0, dp(16), 0);
+        showingSettings = true;
+        showingNowPlaying = false;
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+        TextView heading = text("הגדרות", 20, COLOR_TEXT, true);
+        heading.setPadding(dp(16), 0, dp(16), 0);
         root.addView(heading, new LinearLayout.LayoutParams(-1, dp(48)));
-        ScrollView scroll = new ScrollView(this); LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL); page.setPadding(dp(14), dp(8), dp(14), dp(12));
-        addColorThemeRow(page);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(14), dp(8), dp(14), dp(12));
         addNightModeRow(page);
-        addSettingsActionRow(page, "סריקה מחדש של הספרייה", "עדכון רשימת השירים ותגיות הקבצים", new Runnable() { @Override public void run() { loadLibraryAsync(); } });
-        addSettingsActionRow(page, voiceClarityEnabled ? "ביטול שיפור בהירות הדיבור" : "שיפור בהירות הדיבור", "איזון תדרים קל, ללא מודלים כבדים", new Runnable() {
-            @Override public void run() {
-                voiceClarityEnabled = !voiceClarityEnabled;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(VOICE_CLARITY_KEY, voiceClarityEnabled).apply();
-                if (player != null && playerPrepared) applyVoiceClarityEffect(player);
-                renderSettings();
-            }
-        });
-        addSettingsActionRow(page, "ייצוא גיבוי", "דירוגים, היסטוריית השמעות, פלייליסטים והגדרות", new Runnable() { @Override public void run() { launchBackupExport(); } });
-        addSettingsActionRow(page, "ייבוא גיבוי", "שחזור נתוני הנגן מקובץ גיבוי", new Runnable() { @Override public void run() { launchBackupImport(); } });
-        scroll.addView(page); root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f)); setContentView(root);
+        addSettingsActionRow(page, "סריקה מחדש של הספרייה",
+                "עדכון רשימת השירים ותגיות הקבצים",
+                new Runnable() { @Override public void run() { loadLibraryAsync(); } });
+        addSettingsActionRow(page, "ייצוא גיבוי",
+                "דירוגים, היסטוריית השמעות, פלייליסטים והגדרות",
+                new Runnable() { @Override public void run() { launchBackupExport(); } });
+        addSettingsActionRow(page, "ייבוא גיבוי",
+                "שחזור נתוני הנגן מקובץ גיבוי",
+                new Runnable() { @Override public void run() { launchBackupImport(); } });
+        scroll.addView(page);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(root);
     }
     private void addSettingsActionRow(LinearLayout page, String heading, String subtitle, final Runnable action) {
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL); row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1247,57 +1232,125 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
     }
     private void launchBackupExport() {
+        startBackupExport(null);
+    }
+    private void openBackupExportPicker() {
         try {
-            if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState()))
-                throw new IOException("External storage is not writable");
-            File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (downloads == null || (!downloads.exists() && !downloads.mkdirs()) || !downloads.canWrite())
-                throw new IOException("Cannot access Downloads directory");
-            File target = new File(downloads, "NaganMusic44-backup.json");
-            File temporary = new File(downloads, "NaganMusic44-backup.json.tmp");
-            byte[] backupBytes = createBackupBytes();
-            FileOutputStream out = new FileOutputStream(temporary, false);
-            try {
-                out.write(backupBytes);
-                out.flush();
-                out.getFD().sync();
-            } finally {
-                out.close();
-            }
-            if (target.exists() && !target.delete()) throw new IOException("Cannot replace previous backup");
-            if (!temporary.renameTo(target)) throw new IOException("Cannot finalize backup file");
-            Toast.makeText(this, "הגיבוי נשמר בתיקיית Download בשם NaganMusic44-backup.json", Toast.LENGTH_LONG).show();
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, "NaganMusic44-backup.json");
+            startActivityForResult(intent, REQUEST_EXPORT_BACKUP);
         } catch (Exception error) {
-            Log.e(TAG, "Backup export to Downloads failed; opening document picker", error);
-            try {
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("application/json");
-                i.putExtra(Intent.EXTRA_TITLE, "NaganMusic44-backup.json");
-                startActivityForResult(i, REQUEST_EXPORT_BACKUP);
-            } catch (Exception pickerError) {
-                Toast.makeText(this, "לא ניתן לשמור גיבוי. בדוק שיש מקום פנוי והרשאת אחסון.", Toast.LENGTH_LONG).show();
-            }
+            Toast.makeText(this, "לא ניתן לפתוח חלון לשמירת קובץ במכשיר.", Toast.LENGTH_LONG).show();
         }
     }
+
     private void launchBackupImport() {
         try {
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("*/*");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivityForResult(Intent.createChooser(i, "בחר קובץ גיבוי"), REQUEST_IMPORT_BACKUP);
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(Intent.createChooser(intent, "בחר קובץ גיבוי"), REQUEST_IMPORT_BACKUP);
         } catch (Exception error) {
             try {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(i, REQUEST_IMPORT_BACKUP);
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQUEST_IMPORT_BACKUP);
             } catch (Exception pickerError) {
                 Toast.makeText(this, "לא ניתן לפתוח בחירת קובץ במכשיר", Toast.LENGTH_LONG).show();
             }
         }
     }
+    private void startBackupExport(final Uri destinationUri) {
+        if (backupOperationRunning) {
+            Toast.makeText(this, "פעולת גיבוי אחרת כבר מתבצעת", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        backupOperationRunning = true;
+        Toast.makeText(this, "מכין קובץ גיבוי...", Toast.LENGTH_SHORT).show();
+        Thread worker = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    byte[] data = createBackupBytes();
+                    if (destinationUri == null) writeBackupToDownloads(data);
+                    else writeBackupToUri(destinationUri, data);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            backupOperationRunning = false;
+                            if (!isFinishing()) Toast.makeText(MainActivity.this,
+                                    destinationUri == null
+                                            ? "הגיבוי נשמר בתיקיית Download"
+                                            : "הגיבוי נשמר בהצלחה",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (final Exception error) {
+                    Log.e(TAG, "Asynchronous backup export failed", error);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            backupOperationRunning = false;
+                            if (isFinishing()) return;
+                            Toast.makeText(MainActivity.this,
+                                    "שמירת הגיבוי נכשלה. מנסה לפתוח חלון שמירה...",
+                                    Toast.LENGTH_LONG).show();
+                            if (destinationUri == null) openBackupExportPicker();
+                            else Toast.makeText(MainActivity.this,
+                                    "לא ניתן לכתוב לקובץ שנבחר.", Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "nagan-backup-export");
+        worker.setPriority(Thread.NORM_PRIORITY - 1);
+        worker.start();
+    }
+
+    private void writeBackupToDownloads(byte[] data) throws IOException {
+        if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState()))
+            throw new IOException("External storage is not writable");
+        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (downloads == null || (!downloads.exists() && !downloads.mkdirs()) || !downloads.canWrite())
+            throw new IOException("Cannot access Downloads directory");
+        File target = new File(downloads, "NaganMusic44-backup.json");
+        File temporary = new File(downloads, "NaganMusic44-backup.json.tmp");
+        File previous = new File(downloads, "NaganMusic44-backup.json.previous");
+        FileOutputStream out = new FileOutputStream(temporary, false);
+        try {
+            out.write(data);
+            out.flush();
+            out.getFD().sync();
+        } finally {
+            out.close();
+        }
+        if (previous.exists() && !previous.delete())
+            throw new IOException("Cannot clear previous backup");
+        boolean movedOld = false;
+        if (target.exists()) {
+            if (!target.renameTo(previous)) throw new IOException("Cannot preserve existing backup");
+            movedOld = true;
+        }
+        if (!temporary.renameTo(target)) {
+            if (movedOld) previous.renameTo(target);
+            throw new IOException("Cannot finalize backup file");
+        }
+        if (previous.exists()) previous.delete();
+    }
+
+    private void writeBackupToUri(Uri uri, byte[] data) throws IOException {
+        OutputStream out = null;
+        try {
+            out = getContentResolver().openOutputStream(uri);
+            if (out == null) throw new IOException("No output stream for backup URI");
+            out.write(data);
+            out.flush();
+        } finally {
+            if (out != null) try { out.close(); } catch (IOException ignored) { }
+        }
+    }
+
     private byte[] createBackupBytes() throws Exception {
         JSONObject backup = new JSONObject();
         backup.put("format", "nagan44-backup");
@@ -1306,6 +1359,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         JSONObject values = new JSONObject();
         Map<String, ?> all = getSharedPreferences(PREFS, MODE_PRIVATE).getAll();
         for (Map.Entry<String, ?> entry : all.entrySet()) {
+            String key = entry.getKey();
+            // The MediaStore snapshot is large and can always be rebuilt by scanning.
+            // Excluding it keeps backup creation fast and avoids duplicating the music library.
+            if (LIBRARY_CACHE_KEY.equals(key)
+                    || LIBRARY_SONG_COUNT_KEY.equals(key)
+                    || LIBRARY_ARTIST_COUNT_KEY.equals(key)
+                    || LIBRARY_ALBUM_COUNT_KEY.equals(key)
+                    || "voice_clarity_enabled".equals(key)
+                    || "color_theme_enabled".equals(key)) continue;
             Object value = entry.getValue();
             JSONObject item = new JSONObject();
             if (value instanceof String) { item.put("type", "string"); item.put("value", value); }
@@ -1319,28 +1381,50 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 for (Object part : (java.util.Set<?>) value) array.put(String.valueOf(part));
                 item.put("value", array);
             } else continue;
-            values.put(entry.getKey(), item);
+            values.put(key, item);
         }
         backup.put("preferences", values);
-        return backup.toString(2).getBytes("UTF-8");
+        return backup.toString().getBytes("UTF-8");
     }
 
-    private void exportBackup(Uri uri) {
-        OutputStream out = null;
-        try {
-            out = getContentResolver().openOutputStream(uri);
-            if (out == null) throw new IOException("No output");
-            out.write(createBackupBytes());
-            out.flush();
-            Toast.makeText(this, "הגיבוי נשמר בהצלחה", Toast.LENGTH_LONG).show();
-        } catch (Exception error) {
-            Log.e(TAG, "Backup export failed", error);
-            Toast.makeText(this, "שמירת הגיבוי נכשלה", Toast.LENGTH_LONG).show();
-        } finally {
-            if (out != null) try { out.close(); } catch (IOException ignored) { }
-        }
+    private void exportBackup(final Uri uri) {
+        startBackupExport(uri);
     }
-    private void importBackup(Uri uri) {
+    private void importBackup(final Uri uri) {
+        if (backupOperationRunning) {
+            Toast.makeText(this, "פעולת גיבוי אחרת כבר מתבצעת", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        backupOperationRunning = true;
+        Toast.makeText(this, "קורא את קובץ הגיבוי...", Toast.LENGTH_SHORT).show();
+        Thread worker = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final HashMap<String, Object> restored = readBackupPreferences(uri);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            backupOperationRunning = false;
+                            if (!isFinishing()) applyBackupPreferences(restored);
+                        }
+                    });
+                } catch (final Exception error) {
+                    Log.e(TAG, "Asynchronous backup import failed", error);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            backupOperationRunning = false;
+                            if (!isFinishing()) Toast.makeText(MainActivity.this,
+                                    "ייבוא הגיבוי נכשל: הקובץ אינו תקין או שלא ניתן לקרוא אותו.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "nagan-backup-import");
+        worker.setPriority(Thread.NORM_PRIORITY - 1);
+        worker.start();
+    }
+
+    private HashMap<String, Object> readBackupPreferences(Uri uri) throws Exception {
         InputStream in = null;
         try {
             in = getContentResolver().openInputStream(uri);
@@ -1352,12 +1436,20 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             JSONObject backup = new JSONObject(new String(bytes.toByteArray(), "UTF-8"));
             if (!"nagan44-backup".equals(backup.optString("format", "")))
                 throw new JSONException("This is not a NaganMusic44 backup");
-            if (backup.optInt("formatVersion", 1) > 1) throw new JSONException("Backup version is newer");
+            if (backup.optInt("formatVersion", 1) > 1)
+                throw new JSONException("Backup version is newer");
             JSONObject values = backup.getJSONObject("preferences");
             HashMap<String, Object> restored = new HashMap<String, Object>();
             java.util.Iterator<String> iterator = values.keys();
             while (iterator.hasNext()) {
                 String key = iterator.next();
+                // Never replace the local library cache with a potentially huge stale snapshot.
+                if (LIBRARY_CACHE_KEY.equals(key)
+                        || LIBRARY_SONG_COUNT_KEY.equals(key)
+                        || LIBRARY_ARTIST_COUNT_KEY.equals(key)
+                        || LIBRARY_ALBUM_COUNT_KEY.equals(key)
+                        || "voice_clarity_enabled".equals(key)
+                        || "color_theme_enabled".equals(key)) continue;
                 JSONObject item = values.getJSONObject(key);
                 String type = item.optString("type", "");
                 Object value = item.opt("value");
@@ -1375,15 +1467,30 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     JSONArray array = (JSONArray) value;
                     for (int index = 0; index < array.length(); index++) set.add(array.getString(index));
                     restored.put(key, set);
-                } else {
-                    throw new JSONException("Unsupported backup value: " + key);
-                }
+                } else throw new JSONException("Unsupported backup value: " + key);
             }
+            return restored;
+        } finally {
+            if (in != null) try { in.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private void applyBackupPreferences(HashMap<String, Object> restored) {
+        try {
+            android.content.SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String libraryCache = preferences.getString(LIBRARY_CACHE_KEY, "");
+            int songCount = preferences.getInt(LIBRARY_SONG_COUNT_KEY, -1);
+            int artistCount = preferences.getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
+            int albumCount = preferences.getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
 
             releasePlayer();
-            android.content.SharedPreferences.Editor editor =
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+            android.content.SharedPreferences.Editor editor = preferences.edit();
             editor.clear();
+            if (libraryCache != null && libraryCache.length() > 0)
+                editor.putString(LIBRARY_CACHE_KEY, libraryCache);
+            if (songCount >= 0) editor.putInt(LIBRARY_SONG_COUNT_KEY, songCount);
+            if (artistCount >= 0) editor.putInt(LIBRARY_ARTIST_COUNT_KEY, artistCount);
+            if (albumCount >= 0) editor.putInt(LIBRARY_ALBUM_COUNT_KEY, albumCount);
             for (Map.Entry<String, Object> entry : restored.entrySet()) {
                 Object value = entry.getValue();
                 String key = entry.getKey();
@@ -1397,7 +1504,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     editor.putStringSet(key, set);
                 }
             }
-            if (!editor.commit()) throw new IOException("Preferences write failed");
+            editor.apply();
 
             currentSong = null;
             queue.clear();
@@ -1405,33 +1512,22 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             detailLevel = 0;
             navigationStack.clear();
             loadUserPlaylists();
-            nightMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(NIGHT_MODE_KEY, false);
-            colorfulTheme = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(COLOR_THEME_KEY, true);
-            voiceClarityEnabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(VOICE_CLARITY_KEY, false);
-            cachedSongCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_SONG_COUNT_KEY, -1);
-            cachedArtistCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
-            cachedAlbumCount = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
+            nightMode = preferences.getBoolean(NIGHT_MODE_KEY, false);
+            cachedSongCount = preferences.getInt(LIBRARY_SONG_COUNT_KEY, -1);
+            cachedArtistCount = preferences.getInt(LIBRARY_ARTIST_COUNT_KEY, -1);
+            cachedAlbumCount = preferences.getInt(LIBRARY_ALBUM_COUNT_KEY, -1);
             browserEntriesCache.clear();
             applyThemePalette();
-            reconcileLibrary(readLibraryCache());
-            Toast.makeText(this, "הגיבוי שוחזר בהצלחה. מומלץ לבצע סריקה מחדש של הספרייה.", Toast.LENGTH_LONG).show();
+            if (allSongs.size() > 0) reconcileLibrary(new ArrayList<Song>(allSongs));
+            Toast.makeText(this, "הגיבוי שוחזר בהצלחה.", Toast.LENGTH_LONG).show();
             renderSettings();
         } catch (Exception error) {
-            Log.e(TAG, "Backup import failed", error);
-            Toast.makeText(this, "ייבוא הגיבוי נכשל: הקובץ אינו תקין או שלא ניתן לקרוא אותו.", Toast.LENGTH_LONG).show();
-        } finally {
-            if (in != null) try { in.close(); } catch (IOException ignored) { }
+            Log.e(TAG, "Applying backup failed", error);
+            Toast.makeText(this, "שחזור הגיבוי נכשל.", Toast.LENGTH_LONG).show();
         }
     }
-    private void applyVoiceClarityEffect(MediaPlayer target) {
-        releaseVoiceClarityEffect(); if(!voiceClarityEnabled||target==null)return;
-        try {
-            Equalizer eq=new Equalizer(0,target.getAudioSessionId());voiceEqualizer=eq;short[] range=eq.getBandLevelRange();short bands=eq.getNumberOfBands();
-            for(short b=0;b<bands;b++){int hz=eq.getCenterFreq(b)/1000;int v=hz<250?-350:(hz>=900&&hz<=4000?250:(hz<=8000?75:0));eq.setBandLevel(b,(short)Math.max(range[0],Math.min(range[1],v)));}
-            eq.setEnabled(true);
-        }catch(Exception e){Log.w(TAG,"Voice clarity unavailable",e);releaseVoiceClarityEffect();}
-    }
-    private void releaseVoiceClarityEffect(){if(voiceEqualizer==null)return;try{voiceEqualizer.setEnabled(false);}catch(Exception ignored){}try{voiceEqualizer.release();}catch(Exception ignored){}voiceEqualizer=null;}
+
+
     private String resumePositionKey(Song song){return "resume_position_"+(song==null?-1L:song.id);}
     private int getSavedResumePosition(Song song,int duration){
         if(song==null||duration<LONG_TRACK_RESUME_THRESHOLD_MS)return 0;String k=resumePositionKey(song);int p=getSharedPreferences(PREFS,MODE_PRIVATE).getInt(k,0);
@@ -1445,52 +1541,22 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void addNightModeRow(LinearLayout page) {
-        TextView toggle = text(nightMode ? "☀  מעבר למצב יום" : "☾  הפעלת מצב לילה",
-                14, COLOR_TEXT, true);
-        toggle.setGravity(Gravity.CENTER);
-        toggle.setBackgroundDrawable(roundRect(COLOR_ROW, 9));
-        toggle.setFocusable(true);
-        toggle.setClickable(true);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(42));
-        params.setMargins(0, dp(4), 0, dp(2));
-        page.addView(toggle, params);
-        toggle.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                nightMode = !nightMode;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putBoolean(NIGHT_MODE_KEY, nightMode).apply();
-                applyThemePalette();
-                if (showingSettings) renderSettings();
-                else if (showingNowPlaying && activeTab == TAB_NOW_PLAYING) renderNowPlaying();
-                else renderBrowser();
-            }
-        });
+        addSettingsActionRow(page,
+                nightMode ? "☀  מעבר למצב יום" : "☾  הפעלת מצב לילה",
+                "שינוי מראה הנגן בין מצב בהיר לכהה",
+                new Runnable() {
+                    @Override public void run() {
+                        nightMode = !nightMode;
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .putBoolean(NIGHT_MODE_KEY, nightMode).apply();
+                        applyThemePalette();
+                        renderSettings();
+                    }
+                });
     }
 
     private void applyThemePalette() {
-        if (colorfulTheme) {
-            if (nightMode) {
-                COLOR_DARK = 0xff0b101b;
-                COLOR_BAR = 0xff111a2b;
-                COLOR_ACCENT = 0xff68e3ce;
-                COLOR_BG = 0xff0e1421;
-                COLOR_ROW = 0xff18243a;
-                COLOR_TEXT = 0xfff5f7ff;
-                COLOR_SUB = 0xffaab7cc;
-                COLOR_FOCUS = 0xff285064;
-                COLOR_FOCUS_PRESSED = 0xff35647a;
-            } else {
-                COLOR_DARK = 0xff11192a;
-                COLOR_BAR = 0xff1b2940;
-                COLOR_ACCENT = 0xff71e4ce;
-                COLOR_BG = 0xff172238;
-                COLOR_ROW = 0xff25344e;
-                COLOR_TEXT = 0xfff7f8ff;
-                COLOR_SUB = 0xffb4c0d5;
-                COLOR_FOCUS = 0xff344d68;
-                COLOR_FOCUS_PRESSED = 0xff41617e;
-            }
-        } else if (nightMode) {
+        if (nightMode) {
             COLOR_DARK = 0xff171717;
             COLOR_BAR = 0xff242424;
             COLOR_ACCENT = 0xffbdbdbd;
@@ -1513,54 +1579,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
     }
 
-    private Drawable createAppBackground() {
-        if (!colorfulTheme) return new ColorDrawable(COLOR_BG);
-        int[] colors = nightMode
-                ? new int[]{0xff0d1422, 0xff15172b, 0xff102b34}
-                : new int[]{0xff17243a, 0xff1c1c36, 0xff17333b};
-        return new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
-    }
 
-    private Drawable createToolbarBackground() {
-        if (!colorfulTheme) return new ColorDrawable(COLOR_DARK);
-        return new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{COLOR_DARK, 0xff243451, 0xff21414b});
-    }
 
-    private Drawable createHomeCardBackground(boolean focused) {
-        if (!colorfulTheme) return roundRect(focused ? COLOR_FOCUS : COLOR_ROW, 15);
-        int[] colors = focused
-                ? new int[]{0xff34566a, 0xff30445f}
-                : new int[]{0xff283852, 0xff222e46};
-        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors);
-        surface.setCornerRadius(dp(17));
-        surface.setStroke(dp(1), focused ? 0x6671e4ce : 0x263d5a78);
-        return surface;
-    }
 
-    private int homeIconColor(String symbol) {
-        if ("♫".equals(symbol)) return 0xff71e4ce;
-        if ("≡".equals(symbol)) return 0xffb29cff;
-        if ("♬".equals(symbol)) return 0xffffb37b;
-        if ("▤".equals(symbol)) return 0xff8bb8ff;
-        if ("☰".equals(symbol)) return 0xff7de0dc;
-        return COLOR_ACCENT;
-    }
 
-    private void addColorThemeRow(LinearLayout page) {
-        addSettingsActionRow(page,
-                colorfulTheme ? "העיצוב הצבעוני פעיל · מעבר לעיצוב הקלאסי" : "הפעלת העיצוב הצבעוני",
-                "ממשק כהה, צבעוני ומעוגל; הניווט נשאר במקשים",
-                new Runnable() {
-                    @Override public void run() {
-                        colorfulTheme = !colorfulTheme;
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                                .putBoolean(COLOR_THEME_KEY, colorfulTheme).apply();
-                        applyThemePalette();
-                        renderSettings();
-                    }
-                });
-    }
+
+
+
+
+
 
     private void addHomeRow(LinearLayout page, String title, String subtitle, String detail,
                             String symbol, boolean compact, int compactRowHeight, final Runnable action) {
@@ -1570,15 +1597,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         card.setPadding(dp(compact ? 10 : 13), dp(compact ? 5 : 8),
                 dp(compact ? 10 : 13), dp(compact ? 5 : 8));
-        card.setBackgroundDrawable(createHomeCardBackground(false));
+        card.setBackgroundDrawable(roundRect(COLOR_ROW, 11));
         card.setFocusable(true);
         card.setClickable(true);
 
-        int iconColor = homeIconColor(symbol);
-        TextView icon = text(symbol, compact ? 22 : 25, iconColor, true);
+        TextView icon = text(symbol, compact ? 22 : 25, 0xff52616a, true);
         icon.setGravity(Gravity.CENTER);
-        icon.setBackgroundDrawable(roundRect(colorfulTheme
-                ? (0x3a000000 | (iconColor & 0x00ffffff)) : 0xffd2d7db, 12));
+        icon.setBackgroundDrawable(roundRect(0xffd2d7db, 10));
         int iconSize = compact ? Math.max(34, compactRowHeight - 16) : 46;
         card.addView(icon, new LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)));
 
@@ -1594,7 +1619,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         description.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         description.setSingleLine(true);
         description.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        TextView count = text(detail, compact ? 10 : 11, colorfulTheme ? COLOR_ACCENT : COLOR_SUB, false);
+        TextView count = text(detail, compact ? 10 : 11, COLOR_SUB, false);
         count.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         count.setSingleLine(true);
         count.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1607,13 +1632,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
         card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView arrow = text("‹", compact ? 22 : 24, colorfulTheme ? COLOR_ACCENT : 0xff89949a, true);
+        TextView arrow = text("‹", compact ? 22 : 24, 0xff89949a, true);
         arrow.setGravity(Gravity.CENTER);
         card.addView(arrow, new LinearLayout.LayoutParams(dp(compact ? 18 : 20), -1));
 
         card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackgroundDrawable(createHomeCardBackground(hasFocus));
+                v.setBackgroundDrawable(roundRect(hasFocus ? COLOR_FOCUS : COLOR_ROW, 13));
                 v.setSelected(hasFocus);
             }
         });
@@ -1643,13 +1668,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         showingNowPlaying = false;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundDrawable(createAppBackground());
+        root.setBackgroundColor(COLOR_BG);
 
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(8), 0, dp(8), 0);
-        toolbar.setBackgroundDrawable(createToolbarBackground());
+        toolbar.setBackgroundColor(COLOR_DARK);
         toolbarBack = text("‹", 25, 0xffffffff, true);
         toolbarBack.setGravity(Gravity.CENTER);
         toolbarBack.setFocusable(false);
@@ -1675,8 +1700,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         listView = new ListView(this);
         listView.setCacheColorHint(0x00000000);
         listView.setBackgroundColor(COLOR_BG);
-        listView.setDivider(new android.graphics.drawable.ColorDrawable(COLOR_BG));
-        listView.setDividerHeight(colorfulTheme ? dp(5) : 1);
+        listView.setDivider(new android.graphics.drawable.ColorDrawable(
+                nightMode ? COLOR_BG : 0xffd8d8d8));
+        listView.setDividerHeight(1);
         listView.setSelector(createRowSelector());
         listView.setFocusable(true);
         listView.setFocusableInTouchMode(true);
@@ -2825,7 +2851,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (currentBlurredArtwork != null && !currentBlurredArtwork.isRecycled()) {
             bar.setBackgroundDrawable(new DarkArtworkDrawable(currentBlurredArtwork));
         } else {
-            bar.setBackgroundDrawable(createToolbarBackground());
+            bar.setBackgroundColor(COLOR_BAR);
         }
         miniPlay = new ImageButton(this);
         miniPlay.setBackgroundColor(android.graphics.Color.TRANSPARENT);
@@ -2858,7 +2884,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         repeatButton = null;
         nowPlayingRoot = new LinearLayout(this);
         nowPlayingRoot.setOrientation(LinearLayout.VERTICAL);
-        nowPlayingRoot.setBackgroundDrawable(createAppBackground());
+        nowPlayingRoot.setBackgroundColor(COLOR_BG);
 
         // Fixed layout. Artwork leaves enough room for the timeline and controls.
         // after the song details, timeline and transport controls are placed.
@@ -4323,7 +4349,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (mp == null || mp != player) return;
         playerPrepared = true;
         resetListenTracker();
-        applyVoiceClarityEffect(mp);
         final int resumePosition = getSavedResumePosition(currentSong, safeDuration());
         if (resumePosition > 0) { try { mp.seekTo(resumePosition); } catch (Exception ignored) { } }
         // Some Android 4.4 vendor builds report focus failures spuriously;
@@ -4528,7 +4553,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void releasePlayer() {
         if (player != null && playerPrepared) persistCurrentTrackPosition(player, safePosition(), safeDuration());
-        releaseVoiceClarityEffect();
         playbackGeneration++;
         cancelPreloadedPlayer();
         playerPrepared = false;
@@ -4741,8 +4765,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.VERTICAL);
                 row.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-                row.setPadding(dp(16), dp(10), dp(16), dp(10));
-                row.setMinimumHeight(dp(62));
+                row.setPadding(dp(12), dp(8), dp(12), dp(8));
                 row.setBackgroundDrawable(createRowSelector());
                 row.setFocusable(false);
                 title = text("", 18, COLOR_TEXT, true);
@@ -4778,14 +4801,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             float halfHeight = Math.max(dp(2), dp(5) / 2f);
             track.set(left, centerY - halfHeight, right, centerY + halfHeight);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(colorfulTheme ? 0xff3b4a61 : (nightMode ? 0xff252525 : 0xff777777));
+            paint.setColor(0xff252525);
             canvas.drawRoundRect(track, halfHeight, halfHeight, paint);
 
             float fraction = Math.max(0f, Math.min(1f, getLevel() / 10000f));
             float progressRight = left + (right - left) * fraction;
             if (progressRight > left) {
                 fill.set(left, centerY - halfHeight, progressRight, centerY + halfHeight);
-                paint.setColor(colorfulTheme ? COLOR_ACCENT : 0xffffffff);
+                paint.setColor(0xffffffff);
                 canvas.drawRoundRect(fill, halfHeight, halfHeight, paint);
             }
         }
@@ -4826,10 +4849,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private Drawable modernPlayBackground() {
         GradientDrawable normal = new GradientDrawable();
         normal.setShape(GradientDrawable.OVAL);
-        normal.setColor(colorfulTheme ? COLOR_ACCENT : 0xffffffff);
+        normal.setColor(0xffffffff);
         GradientDrawable pressed = new GradientDrawable();
         pressed.setShape(GradientDrawable.OVAL);
-        pressed.setColor(colorfulTheme ? COLOR_FOCUS : 0xffe8e8e8);
+        pressed.setColor(0xffe8e8e8);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, pressed);
         states.addState(new int[]{android.R.attr.state_focused}, pressed);
