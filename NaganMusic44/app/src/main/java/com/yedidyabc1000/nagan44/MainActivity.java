@@ -6308,12 +6308,17 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         clean(song.artist,"אמן לא ידוע"),duration,plays));
             } else {
                 // Artist grouping deliberately follows the regular Artist tag, never Album Artist.
-                String artist=clean(song.artist,"אמן לא ידוע");
-                String key=normalizeArtistRatingName(artist);
-                if(key.length()==0) key=artist.toLowerCase(Locale.getDefault());
-                ListeningStatsItem item=artists.get(key);
-                if(item==null){ item=new ListeningStatsItem(artist,"לפי תגית Artist",0L,0L); artists.put(key,item); }
-                item.durationMs+=duration; item.plays+=plays;
+                HashSet<String> credited = new HashSet<String>();
+                String[] artistNames = splitArtists(song.artist);
+                for (String artistName : artistNames) {
+                    String artist = clean(artistName,"אמן לא ידוע");
+                    String key=normalizeArtistRatingName(artist);
+                    if(key.length()==0 || !credited.add(key)) continue;
+                    ListeningStatsItem item=artists.get(key);
+                    if(item==null){item=new ListeningStatsItem(artist,"לפי תגית Artist",0L,0L);artists.put(key,item);}
+                    item.durationMs+=duration;
+                    item.plays+=plays;
+                }
             }
         }
         if(groupArtists) items.addAll(artists.values());
@@ -6438,7 +6443,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return super.dispatchKeyEvent(event);
     }
 
-    @Override @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (showingStatistics) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (statisticsScrollView != null) {
