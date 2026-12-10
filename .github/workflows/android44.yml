@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v280-${{ github.ref }}
+  group: nagan-android44-v290-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,11 +70,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.8.0
+          tag_name: v2.9.0
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.8.0
+          name: נגן Android 4.4 – v2.9.0
           body: |
-            גרסה 2.8.0 – דירוג מהיר לשירים ולאמנים, דירוג אמנים לפי תגית Artist, שילוב דירוגי אמנים בסופר מיקס ובסגנון שלך, טעינה מוקדמת וחסכונית יותר של עטיפות, ועמוד בית בשתי עמודות עם שורת שיר ונגן תחתון ברוחב מלא.
+            גרסה 2.9.0 – התאמת פס המערכת לצבע הרקע בלי להסתיר את השעה והסמלים, פס התקדמות בנגן הקטן, קולאז׳ עטיפות בכרטיסיות מיקסים ורשימות, ועמוד סטטיסטיקות מקומי עם נתוני האזנה, מספר השמעות, זמן האזנה לשירים ולאמנים, וסינון לשבוע, לחודש ולכל התקופה.
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
@@ -90,12 +90,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload v2.8.0 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+          gh release upload v2.9.0 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="releases/NaganMusic44-Android44.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.8.0-debug-apk
+          name: nagan-android44-2.9.0-signed-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

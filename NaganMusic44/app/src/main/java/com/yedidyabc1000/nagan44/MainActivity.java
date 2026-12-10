@@ -81,6 +81,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Calendar;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -122,6 +123,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final int SUPER_MIX_MIN_TRACKS = 10;
     private static final int SUPER_MIX_MIN_PLAYS = 30;
     private static final long MIN_COUNTED_PLAY_MS = 60000L;
+    private static final long STATS_PERSIST_INTERVAL_MS = 10000L;
     private static final long CROSSFADE_MAX_MS = 4000L;
     private static final int REQUEST_IMPORT_PLAYLIST = 411;
     private static final int REQUEST_EXPORT_BACKUP = 412;
@@ -237,6 +239,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private long crossfadeElapsedMs = 0L;
     private long crossfadeLastTickRealtime = 0L;
     private long currentTrackListenMs = 0L;
+    private long currentTrackUnpersistedMs = 0L;
     private long lastListenSampleRealtime = 0L;
     private boolean currentTrackCounted = false;
     private Song currentSong;
@@ -250,6 +253,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private boolean backupOperationRunning = false;
     private boolean showingNowPlaying = false;
     private boolean showingSettings = false;
+    private boolean showingStatistics = false;
+    private int statisticsPeriod = 2; // 0=week, 1=month, 2=all time
     private boolean ratingModeActive = false;
     private boolean ratingArtistsMode = false;
     private final ArrayList<Song> quickSongRatingQueue = new ArrayList<Song>();
@@ -288,6 +293,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             new HashMap<Long, ArrayList<java.lang.ref.WeakReference<ImageView>>>();
     private Bitmap miniArtworkTintSource;
     private ScrollView homeScrollView;
+    private ScrollView statisticsScrollView;
+    private FrameLayout miniProgressTrack;
+    private View miniProgressFill;
     private int homeScrollPosition = 0;
     private Bitmap currentBlurredArtwork;
     private final android.util.LruCache<Long, Bitmap> thumbnailCache =
@@ -407,6 +415,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             } else {
                 lastListenSampleRealtime = 0L;
             }
+            updateMiniPlayerProgress();
             handler.postDelayed(this, 500);
         }
     };
@@ -683,7 +692,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
         root.addView(help, new LinearLayout.LayoutParams(-1, -2));
         root.addView(button, new LinearLayout.LayoutParams(-2, -2));
-        setContentView(root);
+        setMainContentView(root);
     }
 
     @Override protected void onResume() {
@@ -692,9 +701,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override protected void onPause() {
-        // Keep the MediaStore observer alive while the activity remains in the background.
-        if (player != null && playerPrepared) persistCurrentTrackPosition(player, safePosition(), safeDuration());
-        seekDirection = 0; handler.removeCallbacks(heldSeekRunnable); super.onPause();
+        if (player != null && playerPrepared) {
+            if (isPlaying()) updateListenTracker();
+            persistCurrentTrackListenDuration();
+            persistCurrentTrackPosition(player,safePosition(),safeDuration());
+        }
+        seekDirection=0;
+        handler.removeCallbacks(heldSeekRunnable);
+        super.onPause();
     }
 
     private void registerMediaObserver() {
@@ -876,7 +890,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         progressParams.bottomMargin = dp(12);
         root.addView(progress, progressParams);
         root.addView(message, new LinearLayout.LayoutParams(-1, -2));
-        setContentView(root);
+        setMainContentView(root);
     }
 
     /**
@@ -1200,6 +1214,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void renderHomeScreen() {
         showingSettings = false;
+        showingStatistics = false;
+        statisticsScrollView = null;
         showingNowPlaying = false;
         tabsScroll = null;
         tabsRow = null;
@@ -1240,10 +1256,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         addHomeSectionTitle(page, "בשבילך", "");
         LinearLayout mixesRow = addHomeGridRow(page);
-        addHomeActionTile(mixesRow, "סופר מיקס", "", 0xff39265f, 0xff65418a,
-                new Runnable() { @Override public void run() { openSuperMix(); } });
-        addHomeActionTile(mixesRow, "הסגנון שלך", "", 0xff164b4c, 0xff24746f,
-                new Runnable() {
+        addHomeArtworkTile(mixesRow, "סופר מיקס", 0xff39265f, 0xff65418a,
+                getHomeMixPreview(false), new Runnable() { @Override public void run() { openSuperMix(); } });
+        addHomeArtworkTile(mixesRow, "הסגנון שלך", 0xff164b4c, 0xff24746f,
+                getHomeMixPreview(true), new Runnable() {
             @Override public void run() {
                 ArrayList<Song> songs = buildYourStyleSongs(true);
                 if (songs.size() == 0) {
@@ -1286,6 +1302,20 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             }
         }
 
+        addHomeSectionTitle(page, "הנתונים שלך", "");
+        LinearLayout statisticsRow = addHomeGridRow(page);
+        addHomeActionTile(statisticsRow, "סטטיסטיקות", "", 0xff183d63, 0xff286b9c,
+                new Runnable() { @Override public void run() { renderStatistics(); } });
+        addHomeArtworkTile(statisticsRow, "השירים המושמעים", 0xff3c315f, 0xff65518b,
+                getMostPlayedSongs(4), new Runnable() {
+                    @Override public void run() {
+                        ArrayList<Song> popularSongs = getMostPlayedSongs(50);
+                        if (popularSongs.size() == 0) {
+                            Toast.makeText(MainActivity.this, "עדיין אין נתוני השמעות", Toast.LENGTH_SHORT).show();
+                        } else showTrackList("השירים המושמעים", popularSongs);
+                    }
+                });
+
         addHomeSectionTitle(page, "הספרייה שלך", "");
         String songsMeta = cachedSongCount >= 0 ? cachedSongCount + " שירים"
                 : (loading ? "טוען ספרייה..." : allSongs.size() + " שירים");
@@ -1318,7 +1348,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         root.addView(feed, new LinearLayout.LayoutParams(-1, 0, 1f));
         miniPlayer = createMiniPlayer();
         root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
-        setContentView(root);
+        setMainContentView(root);
         feed.post(new Runnable() {
             @Override public void run() {
                 if (homeScrollPosition > 0) feed.scrollTo(0, homeScrollPosition);
@@ -1335,6 +1365,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
     private void renderSettings() {
         showingSettings = true;
+        showingStatistics = false;
+        statisticsScrollView = null;
         showingNowPlaying = false;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -1370,9 +1402,183 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         miniPlayer = createMiniPlayer();
         root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
-        setContentView(root);
+        setMainContentView(root);
+        animateScreenEntrance(root);
+    }    private void renderStatistics() {
+        persistCurrentTrackListenDuration();
+        showingStatistics = true;
+        showingSettings = false;
+        showingNowPlaying = false;
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+
+        LinearLayout headingBar = new LinearLayout(this);
+        headingBar.setOrientation(LinearLayout.HORIZONTAL);
+        headingBar.setGravity(Gravity.CENTER_VERTICAL);
+        headingBar.setPadding(dp(8), 0, dp(12), 0);
+        headingBar.setBackgroundColor(COLOR_DARK);
+        TextView back = text("‹", 27, 0xffffffff, true);
+        back.setGravity(Gravity.CENTER);
+        back.setFocusable(true);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { onBackPressed(); }
+        });
+        headingBar.addView(back, new LinearLayout.LayoutParams(dp(38), -1));
+        TextView heading = text("סטטיסטיקות ההאזנה", 18, 0xffffffff, true);
+        heading.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        headingBar.addView(heading, new LinearLayout.LayoutParams(0, -1, 1f));
+        root.addView(headingBar, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        statisticsScrollView = new ScrollView(this);
+        statisticsScrollView.setFillViewport(false);
+        statisticsScrollView.setVerticalScrollBarEnabled(false);
+        statisticsScrollView.setFocusable(true);
+        statisticsScrollView.setFocusableInTouchMode(true);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(12), dp(10), dp(12), dp(14));
+
+        addStatisticsPeriodSelector(page);
+        ListeningStatsSummary summary = buildStatisticsSummary(statisticsPeriod);
+        LinearLayout summaryRowOne = addHomeGridRow(page);
+        addStatisticsSummaryCard(summaryRowOne, "זמן האזנה",
+                formatStatisticsDuration(summary.totalMillis));
+        addStatisticsSummaryCard(summaryRowOne, "מספר השמעות",
+                String.valueOf(summary.totalPlays));
+        LinearLayout summaryRowTwo = addHomeGridRow(page);
+        addStatisticsSummaryCard(summaryRowTwo, "שירים שונים",
+                String.valueOf(summary.uniqueSongs));
+        addStatisticsSummaryCard(summaryRowTwo, "היום בשבוע המוביל",
+                summary.mostActiveWeekday);
+
+        TextView activeDay = text("היום העמוס ביותר: " + summary.mostActiveDate,
+                12, COLOR_SUB, false);
+        activeDay.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        activeDay.setPadding(dp(3), dp(2), dp(3), dp(8));
+        page.addView(activeDay, new LinearLayout.LayoutParams(-1, dp(28)));
+
+        addHomeSectionTitle(page, "השירים המושמעים ביותר", "");
+        ArrayList<String> dayKeys = getStatisticsDateKeys(statisticsPeriod);
+        ArrayList<ListeningStatsItem> topSongs = buildStatisticsItems(statisticsPeriod, dayKeys, false);
+        if (topSongs.size() == 0) {
+            addStatisticsEmptyMessage(page, "נתוני השירים יופיעו כאן לאחר שתתחיל להאזין.");
+        } else {
+            for (int i = 0; i < Math.min(5, topSongs.size()); i++) {
+                addStatisticsItemRow(page, i + 1, topSongs.get(i), false);
+            }
+        }
+
+        addHomeSectionTitle(page, "האמנים המובילים", "");
+        ArrayList<ListeningStatsItem> topArtists = buildStatisticsItems(statisticsPeriod, dayKeys, true);
+        if (topArtists.size() == 0) {
+            addStatisticsEmptyMessage(page, "נתוני האמנים יופיעו כאן לאחר שתאזין למוזיקה.");
+        } else {
+            for (int i = 0; i < Math.min(5, topArtists.size()); i++) {
+                addStatisticsItemRow(page, i + 1, topArtists.get(i), true);
+            }
+        }
+
+        TextView note = text("זמן האזנה נצבר לאורך הנגינה. השמעה נספרת לאחר דקה לפחות.",
+                11, COLOR_SUB, false);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(dp(4), dp(10), dp(4), dp(5));
+        page.addView(note, new LinearLayout.LayoutParams(-1, -2));
+
+        statisticsScrollView.addView(page);
+        root.addView(statisticsScrollView, new LinearLayout.LayoutParams(-1, 0, 1f));
+        miniPlayer = createMiniPlayer();
+        root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
+        setMainContentView(root);
+        statisticsScrollView.requestFocus();
         animateScreenEntrance(root);
     }
+
+    private void addStatisticsPeriodSelector(LinearLayout page) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        String[] labels = new String[]{"השבוע", "החודש", "הכול"};
+        for (int i = 0; i < labels.length; i++) {
+            final int selectedPeriod = i;
+            TextView option = text(labels[i], 13,
+                    statisticsPeriod == i ? 0xffffffff : COLOR_TEXT, true);
+            option.setGravity(Gravity.CENTER);
+            option.setFocusable(true);
+            option.setClickable(true);
+            option.setBackgroundDrawable(roundRect(
+                    statisticsPeriod == i ? COLOR_ACCENT : COLOR_ROW, 9));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            params.setMargins(dp(3), 0, dp(3), dp(8));
+            row.addView(option, params);
+            option.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    statisticsPeriod = selectedPeriod;
+                    renderStatistics();
+                }
+            });
+        }
+        page.addView(row, new LinearLayout.LayoutParams(-1, dp(44)));
+    }
+
+    private void addStatisticsSummaryCard(LinearLayout row, String title, String value) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        card.setPadding(dp(10), dp(7), dp(10), dp(7));
+        card.setBackgroundDrawable(roundRect(COLOR_ROW, 12));
+        TextView label = text(title, 11, COLOR_SUB, false);
+        TextView number = text(value, 15, COLOR_TEXT, true);
+        number.setSingleLine(true);
+        card.addView(label, new LinearLayout.LayoutParams(-1, dp(20)));
+        card.addView(number, new LinearLayout.LayoutParams(-1, dp(25)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(62), 1f);
+        params.setMargins(dp(3), 0, dp(3), dp(6));
+        row.addView(card, params);
+    }
+
+    private void addStatisticsEmptyMessage(LinearLayout page, String message) {
+        TextView empty = text(message, 12, COLOR_SUB, false);
+        empty.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        empty.setPadding(dp(4), dp(5), dp(4), dp(5));
+        page.addView(empty, new LinearLayout.LayoutParams(-1, dp(30)));
+    }
+
+    private void addStatisticsItemRow(LinearLayout page, int rank,
+                                      ListeningStatsItem item, boolean artistItem) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(9), dp(5), dp(9), dp(5));
+        row.setBackgroundDrawable(roundRect(COLOR_ROW, 10));
+
+        TextView rankText = text(String.valueOf(rank), 13, COLOR_ACCENT, true);
+        rankText.setGravity(Gravity.CENTER);
+        row.addView(rankText, new LinearLayout.LayoutParams(dp(25), -1));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        TextView title = text(item.title, 13, COLOR_TEXT, true);
+        title.setSingleLine(true);
+        labels.addView(title, new LinearLayout.LayoutParams(-1, dp(20)));
+        TextView subtitle = text(artistItem ? "לפי תגית Artist" : item.subtitle,
+                10, COLOR_SUB, false);
+        subtitle.setSingleLine(true);
+        labels.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(17)));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        TextView metric = text(item.plays + " השמעות\n" + formatStatisticsDuration(item.durationMs),
+                10, COLOR_ACCENT, true);
+        metric.setGravity(Gravity.CENTER);
+        row.addView(metric, new LinearLayout.LayoutParams(dp(94), -1));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(52));
+        params.setMargins(dp(2), 0, dp(2), dp(6));
+        page.addView(row, params);
+    }
+
+
     private void addSettingsActionRow(LinearLayout page, String heading, String subtitle, final Runnable action) {
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL); row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14), dp(7), dp(14), dp(7)); row.setBackgroundDrawable(createRowSelector()); row.setFocusable(true); row.setClickable(true);
@@ -1708,29 +1914,42 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void applyThemePalette() {
-        if (nightMode) {
-            // Dark navy surfaces with restrained blue and indigo highlights.
-            COLOR_DARK = 0xff0b1425;
-            COLOR_BAR = 0xff172746;
-            COLOR_ACCENT = 0xff69a4ff;
-            COLOR_BG = 0xff0a1120;
-            COLOR_ROW = 0xff16233d;
-            COLOR_TEXT = 0xfff2f6ff;
-            COLOR_SUB = 0xffa9b8d5;
-            COLOR_FOCUS = 0xff213b67;
-            COLOR_FOCUS_PRESSED = 0xff2b5794;
-        } else {
-            // Matching light surfaces with a clear blue accent.
-            COLOR_DARK = 0xff19345f;
-            COLOR_BAR = 0xff244a83;
-            COLOR_ACCENT = 0xff286be6;
-            COLOR_BG = 0xfff1f5fd;
-            COLOR_ROW = 0xffffffff;
-            COLOR_TEXT = 0xff17263e;
-            COLOR_SUB = 0xff62748f;
-            COLOR_FOCUS = 0xffe1ebff;
-            COLOR_FOCUS_PRESSED = 0xffcbdcff;
+        if(nightMode){
+            COLOR_DARK=0xff0b1425; COLOR_BAR=0xff172746; COLOR_ACCENT=0xff69a4ff;
+            COLOR_BG=0xff0a1120; COLOR_ROW=0xff16233d; COLOR_TEXT=0xfff2f6ff;
+            COLOR_SUB=0xffa9b8d5; COLOR_FOCUS=0xff213b67; COLOR_FOCUS_PRESSED=0xff2b5794;
+        }else{
+            COLOR_DARK=0xff19345f; COLOR_BAR=0xff244a83; COLOR_ACCENT=0xff286be6;
+            COLOR_BG=0xfff1f5fd; COLOR_ROW=0xffffffff; COLOR_TEXT=0xff17263e;
+            COLOR_SUB=0xff62748f; COLOR_FOCUS=0xffe1ebff; COLOR_FOCUS_PRESSED=0xffcbdcff;
         }
+        applyStatusBarAppearance();
+    }
+
+    private void applyStatusBarAppearance() {
+        if(Build.VERSION.SDK_INT>=21){
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            int statusColor=nightMode || Build.VERSION.SDK_INT>=23 ? COLOR_BG : COLOR_DARK;
+            getWindow().setStatusBarColor(statusColor);
+            if(Build.VERSION.SDK_INT>=23){
+                int visibility=getWindow().getDecorView().getSystemUiVisibility();
+                if(nightMode) visibility &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                else visibility |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                getWindow().getDecorView().setSystemUiVisibility(visibility);
+            }
+        }else if(Build.VERSION.SDK_INT>=19){
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+    }
+
+    private void setMainContentView(View content) {
+        if(content!=null && Build.VERSION.SDK_INT>=19 && Build.VERSION.SDK_INT<21){
+            content.setFitsSystemWindows(true);
+        }
+        super.setContentView(content);
     }
 
 
@@ -1945,6 +2164,17 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void addHomeActionTile(LinearLayout parent, String title, String subtitle,
                                    int startColor, int endColor, final Runnable action) {
+        addHomeActionTile(parent, title, subtitle, startColor, endColor, null, action);
+    }
+
+    private void addHomeArtworkTile(LinearLayout parent, String title, int startColor, int endColor,
+                                    ArrayList<Song> coverSongs, final Runnable action) {
+        addHomeActionTile(parent, title, "", startColor, endColor, coverSongs, action);
+    }
+
+    private void addHomeActionTile(LinearLayout parent, String title, String subtitle,
+                                   int startColor, int endColor, ArrayList<Song> coverSongs,
+                                   final Runnable action) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
@@ -1953,9 +2183,14 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         tile.setFocusable(true);
         tile.setClickable(true);
 
-        HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
-        icon.setBackgroundDrawable(roundRect(0x2affffff, 10));
-        tile.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        if (coverSongs != null && coverSongs.size() > 0) {
+            tile.addView(createHomeCoverMosaic(coverSongs),
+                    new LinearLayout.LayoutParams(dp(40), dp(40)));
+        } else {
+            HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
+            icon.setBackgroundDrawable(roundRect(0x2affffff, 10));
+            tile.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        }
 
         TextView name = text(title, 13, 0xffffffff, true);
         name.setGravity(Gravity.CENTER);
@@ -1986,6 +2221,40 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(80), 1f);
         params.setMargins(dp(3), 0, dp(3), 0);
         parent.addView(tile, params);
+    }
+
+    private View createHomeCoverMosaic(ArrayList<Song> songs) {
+        LinearLayout mosaic = new LinearLayout(this);
+        mosaic.setOrientation(LinearLayout.HORIZONTAL);
+        mosaic.setGravity(Gravity.CENTER);
+        mosaic.setPadding(dp(1), dp(1), dp(1), dp(1));
+        mosaic.setBackgroundDrawable(roundRect(0x22ffffff, 8));
+        for (int columnIndex = 0; columnIndex < 2; columnIndex++) {
+            LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
+                int songIndex = columnIndex * 2 + rowIndex;
+                RoundImageView artwork = new RoundImageView(this);
+                artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                artwork.setImageResource(R.drawable.albumart_mp_unknown_new);
+                LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(dp(17), dp(17));
+                imageParams.setMargins(dp(1), dp(1), dp(1), dp(1));
+                column.addView(artwork, imageParams);
+                if (songs != null && songIndex < songs.size()) {
+                    loadThumbnailAsync(songs.get(songIndex), artwork);
+                }
+            }
+            mosaic.addView(column, new LinearLayout.LayoutParams(0, -1, 1f));
+        }
+        return mosaic;
+    }
+
+    private ArrayList<Song> getHomeMixPreview(boolean styleMix) {
+        ArrayList<Song> preview = styleMix ? buildYourStyleSongs(true) : getMostPlayedSongs(4);
+        if (preview.size() == 0) preview = getRecentlyPlayedSongs(4);
+        if (preview.size() == 0) preview = getRecentlyAddedSongs(4);
+        if (preview.size() > 4) return new ArrayList<Song>(preview.subList(0, 4));
+        return preview;
     }
 
     private void addHomeSongGrid(LinearLayout page, ArrayList<Song> songs) {
@@ -2391,6 +2660,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         browserBannerRequestToken++;
         browserBannerView = null;
         showingSettings = false;
+        showingStatistics = false;
+        statisticsScrollView = null;
         if (detailLevel == 0) { renderHomeScreen(); return; }
         if (activeTab == TAB_NOW_PLAYING) { renderNowPlaying(); return; }
         showingNowPlaying = false;
@@ -2524,7 +2795,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         miniPlayer = createMiniPlayer();
         root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
-        setContentView(root);
+        setMainContentView(root);
         animateScreenEntrance(root);
         updateTabs();
         listView.requestFocus();
@@ -3371,6 +3642,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private void renderQuickRatingScreen() {
         if (!ratingModeActive) return;
         showingSettings = false;
+        showingStatistics = false;
+        statisticsScrollView = null;
         showingNowPlaying = false;
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -3454,7 +3727,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
         miniPlayer = createMiniPlayer();
         root.addView(miniPlayer, new LinearLayout.LayoutParams(-1, dp(60)));
-        setContentView(root);
+        setMainContentView(root);
         if (representative != null) loadThumbnailAsync(representative, artwork);
     }
 
@@ -3909,67 +4182,97 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private LinearLayout createMiniPlayer() {
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setBackgroundDrawable(createMiniPlayerBackground(false));
+        dock.setFocusable(true);
+        dock.setClickable(true);
+
+        miniProgressTrack = new FrameLayout(this);
+        miniProgressTrack.setBackgroundColor(nightMode ? 0x443c5272 : 0x448095b5);
+        miniProgressFill = new View(this);
+        miniProgressFill.setBackgroundColor(COLOR_ACCENT);
+        miniProgressTrack.addView(miniProgressFill,
+                new FrameLayout.LayoutParams(0,dp(2),Gravity.LEFT));
+        dock.addView(miniProgressTrack,new LinearLayout.LayoutParams(-1,dp(2)));
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        bar.setPadding(dp(9), dp(5), dp(9), dp(5));
-        bar.setBackgroundDrawable(createMiniPlayerBackground(false));
-        bar.setFocusable(true);
-        bar.setClickable(true);
+        bar.setPadding(dp(9),dp(5),dp(9),dp(5));
 
         miniArtwork = new RoundImageView(this);
         miniArtwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
         miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
-        if (currentSong != null) {
+        if(currentSong!=null){
             miniArtwork.setTag(Long.valueOf(currentSong.id));
-            loadThumbnailAsync(currentSong, miniArtwork);
+            loadThumbnailAsync(currentSong,miniArtwork);
         }
-        bar.addView(miniArtwork, new LinearLayout.LayoutParams(dp(45), dp(45)));
+        bar.addView(miniArtwork,new LinearLayout.LayoutParams(dp(45),dp(45)));
 
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.VERTICAL);
         labels.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        labels.setPadding(dp(10), 0, dp(4), 0);
-        miniTitle = text(currentSong == null ? "בחר שיר להתחלה"
-                : displaySongTitle(currentSong.title), 13, COLOR_TEXT, true);
-        miniSubtitle = text(currentSong == null ? "הספרייה האישית שלך" : currentSong.artist,
-                11, COLOR_SUB, false);
-        miniTitle.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        miniSubtitle.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        labels.addView(miniTitle, new LinearLayout.LayoutParams(-1, dp(21)));
-        labels.addView(miniSubtitle, new LinearLayout.LayoutParams(-1, dp(18)));
-        bar.addView(labels, new LinearLayout.LayoutParams(0, -1, 1f));
+        labels.setPadding(dp(10),0,dp(4),0);
+        miniTitle = text(currentSong==null?"בחר שיר להתחלה":displaySongTitle(currentSong.title),
+                13,COLOR_TEXT,true);
+        miniSubtitle = text(currentSong==null?"הספרייה האישית שלך":currentSong.artist,11,COLOR_SUB,false);
+        miniTitle.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+        miniSubtitle.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+        labels.addView(miniTitle,new LinearLayout.LayoutParams(-1,dp(21)));
+        labels.addView(miniSubtitle,new LinearLayout.LayoutParams(-1,dp(18)));
+        bar.addView(labels,new LinearLayout.LayoutParams(0,-1,1f));
 
         miniPlay = new ImageButton(this);
         miniPlay.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        miniPlay.setImageResource(isPlaying() ? R.drawable.ic_media_pause_new : R.drawable.ic_media_play_new);
+        miniPlay.setImageResource(isPlaying()?R.drawable.ic_media_pause_new:R.drawable.ic_media_play_new);
         miniPlay.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        miniPlay.setPadding(dp(9), dp(8), dp(9), dp(8));
+        miniPlay.setPadding(dp(9),dp(8),dp(9),dp(8));
         miniPlay.setFocusable(true);
         miniPlay.setContentDescription("הפעל או השהה");
-        miniPlay.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) { togglePlayback(); }
+        miniPlay.setOnClickListener(new View.OnClickListener(){
+            @Override public void onClick(View view){togglePlayback();}
         });
-        bar.addView(miniPlay, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        bar.addView(miniPlay,new LinearLayout.LayoutParams(dp(38),dp(38)));
+        dock.addView(bar,new LinearLayout.LayoutParams(-1,dp(58)));
 
-        bar.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override public void onFocusChange(View view, boolean focused) {
+        dock.setOnFocusChangeListener(new View.OnFocusChangeListener(){
+            @Override public void onFocusChange(View view,boolean focused){
                 view.setBackgroundDrawable(createMiniPlayerBackground(focused));
             }
         });
-        bar.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                if (currentSong != null) renderNowPlaying();
-                else openHomeCategory(TAB_SONGS, "שירים");
+        dock.setOnClickListener(new View.OnClickListener(){
+            @Override public void onClick(View view){
+                if(currentSong!=null)renderNowPlaying();
+                else openHomeCategory(TAB_SONGS,"שירים");
             }
         });
-        return bar;
+        updateMiniPlayerProgress();
+        return dock;
     }
+    private void updateMiniPlayerProgress() {
+        if(miniProgressTrack==null || miniProgressFill==null)return;
+        int width=miniProgressTrack.getWidth();
+        if(width<=0)return;
+        long duration=safeDuration(),position=safePosition();
+        float fraction=currentSong==null || !playerPrepared || duration<=0L
+                ? 0f : Math.max(0f,Math.min(1f,position/(float)duration));
+        int fillWidth=Math.max(0,Math.min(width,Math.round(width*fraction)));
+        FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)miniProgressFill.getLayoutParams();
+        if(params==null)params=new FrameLayout.LayoutParams(fillWidth,dp(2),Gravity.LEFT);
+        params.width=fillWidth; params.height=dp(2);
+        params.gravity=Gravity.LEFT|Gravity.CENTER_VERTICAL;
+        miniProgressFill.setLayoutParams(params);
+    }
+
 
     private void renderNowPlaying() {
         if (activeTab != TAB_NOW_PLAYING) lastContentTab = activeTab;
         activeTab = TAB_NOW_PLAYING;
+        showingStatistics = false;
+        statisticsScrollView = null;
         showingNowPlaying = true;
         shuffleButton = null;
         repeatButton = null;
@@ -4090,7 +4393,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
 
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
-        setContentView(nowPlayingRoot);
+        setMainContentView(nowPlayingRoot);
         animateScreenEntrance(nowPlayingRoot);
         loadArtworkAsync(currentSong, nowArt);
         updatePlayerButtons();
@@ -5148,6 +5451,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (miniSubtitle != null) {
             miniSubtitle.setText(currentSong == null ? "הספרייה האישית שלך" : currentSong.artist);
         }
+        updateMiniPlayerProgress();
+        updateMiniPlayerProgress();
         if (miniArtwork != null) {
             if (currentSong == null) {
                 miniArtwork.setImageResource(R.drawable.albumart_mp_unknown_new);
@@ -5314,23 +5619,32 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void resetListenTracker() {
+        persistCurrentTrackListenDuration();
         currentTrackListenMs = 0L;
+        currentTrackUnpersistedMs = 0L;
         lastListenSampleRealtime = isPlaying() ? SystemClock.elapsedRealtime() : 0L;
         currentTrackCounted = false;
     }
 
     private void updateListenTracker() {
-        if (currentSong == null || currentTrackCounted || !isPlaying()) {
+        if (currentSong == null || !isPlaying()) {
             lastListenSampleRealtime = 0L;
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (lastListenSampleRealtime > 0L) {
             long delta = now - lastListenSampleRealtime;
-            if (delta > 0L) currentTrackListenMs += Math.min(1500L, delta);
+            if (delta > 0L) {
+                long safeDelta = Math.min(1500L,delta);
+                currentTrackListenMs += safeDelta;
+                currentTrackUnpersistedMs += safeDelta;
+            }
         }
         lastListenSampleRealtime = now;
-        if (currentTrackListenMs >= MIN_COUNTED_PLAY_MS) {
+        if (currentTrackUnpersistedMs >= STATS_PERSIST_INTERVAL_MS) {
+            persistCurrentTrackListenDuration();
+        }
+        if (!currentTrackCounted && currentTrackListenMs >= MIN_COUNTED_PLAY_MS) {
             currentTrackCounted = true;
             recordPlay(currentSong);
         }
@@ -5571,7 +5885,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         controls.addView(next, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         safeRoot.addView(controls, new LinearLayout.LayoutParams(-1, dp(66)));
-        setContentView(safeRoot);
+        setMainContentView(safeRoot);
         nowPlayButton = play;
         miniPlay = null;
         nowArt = null;
@@ -5789,6 +6103,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
         try {
             if (player.isPlaying()) {
+                updateListenTracker();
+                persistCurrentTrackListenDuration();
                 player.pause();
                 if (crossfadeActive && nextPlayer != null && isMediaPlayerPlaying(nextPlayer)) nextPlayer.pause();
             } else {
@@ -5832,10 +6148,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void releasePlayer() {
         if (player != null && playerPrepared) persistCurrentTrackPosition(player, safePosition(), safeDuration());
+        persistCurrentTrackListenDuration();
         playbackGeneration++;
         cancelPreloadedPlayer();
         playerPrepared = false;
         currentTrackListenMs = 0L;
+        currentTrackUnpersistedMs = 0L;
         lastListenSampleRealtime = 0L;
         currentTrackCounted = false;
         heldSeekPosition = 0;
@@ -5856,8 +6174,17 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void recordPlay(Song song) {
         if (song == null) return;
-        int count = getCount(song.id) + 1;
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("plays_" + song.id, count).apply();
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS,MODE_PRIVATE);
+        int count = getCount(song.id)+1;
+        String day = statisticsDayKey(Calendar.getInstance());
+        long daySongPlays = prefs.getLong("listen_day_song_plays_"+day+"_"+song.id,0L);
+        long dayTotalPlays = prefs.getLong("listen_day_total_plays_"+day,0L);
+        android.content.SharedPreferences.Editor editor = prefs.edit();
+        editor.putInt("plays_"+song.id,count);
+        editor.putLong("listen_day_song_plays_"+day+"_"+song.id,daySongPlays+1L);
+        editor.putLong("listen_day_total_plays_"+day,dayTotalPlays+1L);
+        if(!prefs.contains("listen_first_day")) editor.putString("listen_first_day",day);
+        editor.apply();
         browserEntriesCache.remove(TAB_MIXES);
         browserEntriesCache.remove(TAB_PLAYLISTS);
         if (activeTab == TAB_MIXES && detailLevel == 0) renderBrowser();
@@ -5867,6 +6194,23 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private int getCount(long id) {
         return getSharedPreferences(PREFS, MODE_PRIVATE).getInt("plays_" + id, 0);
     }
+    private void persistCurrentTrackListenDuration() {
+        if (currentSong == null || currentTrackUnpersistedMs <= 0L) return;
+        long listened = currentTrackUnpersistedMs;
+        currentTrackUnpersistedMs = 0L;
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS,MODE_PRIVATE);
+        String day = statisticsDayKey(Calendar.getInstance());
+        long songTotal = prefs.getLong("listen_total_ms_"+currentSong.id,0L);
+        long daySongTotal = prefs.getLong("listen_day_song_ms_"+day+"_"+currentSong.id,0L);
+        long dayTotal = prefs.getLong("listen_day_total_ms_"+day,0L);
+        android.content.SharedPreferences.Editor editor = prefs.edit();
+        editor.putLong("listen_total_ms_"+currentSong.id,songTotal+listened);
+        editor.putLong("listen_day_song_ms_"+day+"_"+currentSong.id,daySongTotal+listened);
+        editor.putLong("listen_day_total_ms_"+day,dayTotal+listened);
+        if(!prefs.contains("listen_first_day")) editor.putString("listen_first_day",day);
+        editor.apply();
+    }
+
 
     private Map<Long, Integer> getPlayCounts() {
         Map<Long, Integer> counts = new HashMap<Long, Integer>();
@@ -5875,6 +6219,153 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (count > 0) counts.put(s.id, count);
         }
         return counts;
+    }
+
+    private static class ListeningStatsItem {
+        String title;
+        String subtitle;
+        long durationMs;
+        long plays;
+        ListeningStatsItem(String title, String subtitle, long durationMs, long plays) {
+            this.title = title; this.subtitle = subtitle;
+            this.durationMs = durationMs; this.plays = plays;
+        }
+    }
+
+    private static class ListeningStatsSummary {
+        long totalMillis;
+        long totalPlays;
+        int uniqueSongs;
+        String mostActiveDate = "אין נתונים";
+        String mostActiveWeekday = "אין נתונים";
+    }
+
+    private String statisticsDayKey(Calendar calendar) {
+        return String.format(Locale.US,"%04d%02d%02d",
+                calendar.get(Calendar.YEAR),calendar.get(Calendar.MONTH)+1,calendar.get(Calendar.DAY_OF_MONTH));
+    }
+
+    private Calendar calendarFromStatisticsDay(String dayKey) {
+        Calendar calendar = Calendar.getInstance();
+        calendar.clear();
+        if (dayKey == null || dayKey.length() != 8) return calendar;
+        try {
+            calendar.set(Integer.parseInt(dayKey.substring(0,4)),
+                    Integer.parseInt(dayKey.substring(4,6))-1,
+                    Integer.parseInt(dayKey.substring(6,8)),0,0,0);
+        } catch (NumberFormatException ignored) { }
+        return calendar;
+    }
+
+    private ArrayList<String> getStatisticsDateKeys(int period) {
+        ArrayList<String> days = new ArrayList<String>();
+        Calendar end = Calendar.getInstance();
+        end.set(Calendar.HOUR_OF_DAY,0); end.set(Calendar.MINUTE,0);
+        end.set(Calendar.SECOND,0); end.set(Calendar.MILLISECOND,0);
+        Calendar start = (Calendar) end.clone();
+        if (period == 0) start.add(Calendar.DAY_OF_YEAR,-6);
+        else if (period == 1) start.add(Calendar.DAY_OF_YEAR,-29);
+        else {
+            String firstDay = getSharedPreferences(PREFS,MODE_PRIVATE).getString("listen_first_day","");
+            if (firstDay != null && firstDay.length() == 8) {
+                start = calendarFromStatisticsDay(firstDay);
+                if (start.after(end)) start = (Calendar) end.clone();
+            }
+        }
+        while (!start.after(end)) {
+            days.add(statisticsDayKey(start));
+            start.add(Calendar.DAY_OF_YEAR,1);
+        }
+        return days;
+    }
+
+    private long statisticsSongDuration(long songId,int period,ArrayList<String> dayKeys) {
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS,MODE_PRIVATE);
+        if (period == 2) return prefs.getLong("listen_total_ms_"+songId,0L);
+        long total=0L;
+        for (String day:dayKeys) total += prefs.getLong("listen_day_song_ms_"+day+"_"+songId,0L);
+        return total;
+    }
+
+    private long statisticsSongPlays(long songId,int period,ArrayList<String> dayKeys) {
+        if (period == 2) return getCount(songId);
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS,MODE_PRIVATE);
+        long total=0L;
+        for (String day:dayKeys) total += prefs.getLong("listen_day_song_plays_"+day+"_"+songId,0L);
+        return total;
+    }
+
+    private ArrayList<ListeningStatsItem> buildStatisticsItems(final int period,
+            ArrayList<String> dayKeys,boolean groupArtists) {
+        ArrayList<ListeningStatsItem> items = new ArrayList<ListeningStatsItem>();
+        HashMap<String,ListeningStatsItem> artists = new HashMap<String,ListeningStatsItem>();
+        for (Song song:allSongs) {
+            long duration=statisticsSongDuration(song.id,period,dayKeys);
+            long plays=statisticsSongPlays(song.id,period,dayKeys);
+            if(duration<=0L && plays<=0L) continue;
+            if(!groupArtists) {
+                items.add(new ListeningStatsItem(displaySongTitle(song.title),
+                        clean(song.artist,"אמן לא ידוע"),duration,plays));
+            } else {
+                // Artist grouping deliberately follows the regular Artist tag, never Album Artist.
+                String artist=clean(song.artist,"אמן לא ידוע");
+                String key=normalizeArtistRatingName(artist);
+                if(key.length()==0) key=artist.toLowerCase(Locale.getDefault());
+                ListeningStatsItem item=artists.get(key);
+                if(item==null){ item=new ListeningStatsItem(artist,"לפי תגית Artist",0L,0L); artists.put(key,item); }
+                item.durationMs+=duration; item.plays+=plays;
+            }
+        }
+        if(groupArtists) items.addAll(artists.values());
+        Collections.sort(items,new Comparator<ListeningStatsItem>() {
+            @Override public int compare(ListeningStatsItem a,ListeningStatsItem b) {
+                if(a.plays!=b.plays) return a.plays>b.plays?-1:1;
+                if(a.durationMs!=b.durationMs) return a.durationMs>b.durationMs?-1:1;
+                return STRING_SORT.compare(a.title,b.title);
+            }
+        });
+        return items;
+    }
+
+    private ListeningStatsSummary buildStatisticsSummary(int period) {
+        ListeningStatsSummary summary=new ListeningStatsSummary();
+        ArrayList<String> days=getStatisticsDateKeys(period);
+        android.content.SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
+        long maxDay=0L;
+        long[] weekdayTotals=new long[8];
+        for(String day:days) {
+            long daily=prefs.getLong("listen_day_total_ms_"+day,0L);
+            summary.totalMillis+=daily;
+            if(daily>maxDay) {
+                maxDay=daily;
+                summary.mostActiveDate=day.substring(6,8)+"/"+day.substring(4,6)+"/"+day.substring(0,4);
+            }
+            int weekday=calendarFromStatisticsDay(day).get(Calendar.DAY_OF_WEEK);
+            if(weekday>=1 && weekday<=7) weekdayTotals[weekday]+=daily;
+            if(period!=2) summary.totalPlays+=prefs.getLong("listen_day_total_plays_"+day,0L);
+        }
+        if(period==2) {
+            for(Song song:allSongs) summary.totalPlays+=getCount(song.id);
+        }
+        for(Song song:allSongs) {
+            if(statisticsSongDuration(song.id,period,days)>0L
+                    || statisticsSongPlays(song.id,period,days)>0L) summary.uniqueSongs++;
+        }
+        String[] weekdayNames={"","יום ראשון","יום שני","יום שלישי","יום רביעי","יום חמישי","יום שישי","יום שבת"};
+        long maxWeekday=0L;
+        for(int i=1;i<=7;i++) {
+            if(weekdayTotals[i]>maxWeekday){maxWeekday=weekdayTotals[i];summary.mostActiveWeekday=weekdayNames[i];}
+        }
+        return summary;
+    }
+
+    private String formatStatisticsDuration(long milliseconds) {
+        long minutes=Math.max(0L,milliseconds/60000L);
+        long hours=minutes/60L,remaining=minutes%60L;
+        if(hours>0L) return hours+(hours==1L?" שעה":" שעות")
+                +(remaining>0L?" ו-"+remaining+" דקות":"");
+        if(minutes>0L) return minutes+" דקות";
+        return milliseconds>0L?"פחות מדקה":"0 דקות";
     }
 
     private String formatTime(long milliseconds) {
@@ -5886,6 +6377,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override public void onBackPressed() {
         if (ratingModeActive) { exitQuickRatingMode(false); return; }
+        if (showingStatistics) { showingStatistics = false; statisticsScrollView = null; renderBrowser(); return; }
         if (showingSettings) { showingSettings = false; renderBrowser(); return; }
         if (showingNowPlaying) {
             showingNowPlaying = false; activeTab = lastContentTab; renderBrowser(); return;
@@ -5927,7 +6419,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (!softLeftKeyConsumed && event.getRepeatCount() == 0) {
                     softLeftKeyConsumed = true;
-                    if (showingSettings) { showingSettings = false; renderBrowser(); }
+                    if (showingStatistics) { showingStatistics = false; statisticsScrollView = null; renderBrowser(); }
+                    else if (showingSettings) { showingSettings = false; renderBrowser(); }
                     else if (!showingNowPlaying && detailLevel == 0) renderSettings();
                     else if (!showingNowPlaying && activeTab == TAB_PLAYLISTS && detailLevel == 1) {
                         new AlertDialog.Builder(this).setTitle("פלייליסטים")
@@ -5945,7 +6438,30 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return super.dispatchKeyEvent(event);
     }
 
-    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+    @Override @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (showingStatistics) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (statisticsScrollView != null) {
+                    View child = statisticsScrollView.getChildAt(0);
+                    int maxScroll = child == null ? 0
+                            : Math.max(0,child.getHeight()-statisticsScrollView.getHeight());
+                    if(statisticsScrollView.getScrollY()>=maxScroll && miniPlayer!=null) miniPlayer.requestFocus();
+                    else statisticsScrollView.smoothScrollBy(0,dp(90));
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if(miniPlayer!=null && miniPlayer.hasFocus()) {
+                    if(statisticsScrollView!=null){statisticsScrollView.requestFocus();statisticsScrollView.smoothScrollBy(0,-dp(90));}
+                } else if(statisticsScrollView!=null) statisticsScrollView.smoothScrollBy(0,-dp(90));
+                return true;
+            }
+            if(keyCode==KeyEvent.KEYCODE_DPAD_LEFT || keyCode==KeyEvent.KEYCODE_DPAD_RIGHT){
+                statisticsPeriod=(statisticsPeriod+(keyCode==KeyEvent.KEYCODE_DPAD_LEFT?1:2))%3;
+                renderStatistics();
+                return true;
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
             togglePlayback(); return true;
         }
@@ -5980,20 +6496,22 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) { onBackPressed(); return true; }
         if (!showingNowPlaying && detailLevel == 0 && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            return super.onKeyDown(keyCode, event);
+            return super.onKeyDown(keyCode,event);
         }
         if (showingNowPlaying) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) { playPrevious(); return true; }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) { playNext(true); return true; }
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) { togglePlayback(); return true; }
         }
-        return super.onKeyDown(keyCode, event);
+        return super.onKeyDown(keyCode,event);
     }
 
     @Override protected void onDestroy() {
+        if (player != null && playerPrepared && isPlaying()) updateListenTracker();
+        persistCurrentTrackListenDuration();
         libraryLoadToken++;
         tabLoadToken++;
-        seekDirection = 0; handler.removeCallbacks(heldSeekRunnable);
+        seekDirection=0; handler.removeCallbacks(heldSeekRunnable);
         unregisterMediaObserver(); handler.removeCallbacks(scanChangedMedia);
         handler.removeCallbacks(progressRunnable);
         artworkRequestToken++;
@@ -6215,6 +6733,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (title.contains("אמנים") || title.contains("אמן")) return "artist";
         if (title.contains("אלבומים") || title.contains("אלבום")) return "album";
         if (title.contains("פלייליסט")) return "playlist";
+        if (title.contains("סטטיסט")) return "stats";
         if (title.contains("מיקס")) return "mix";
         return "style";
     }
@@ -6266,6 +6785,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 star.lineTo(cx - 3.6f * u, cy - 3.6f * u);
                 star.close();
                 canvas.drawPath(star, iconPaint);
+            } else if ("stats".equals(kind)) {
+                canvas.drawLine(cx-13f*u,cy+13f*u,cx+13f*u,cy+13f*u,iconPaint);
+                canvas.drawRoundRect(new RectF(cx-11f*u,cy+1f*u,cx-5f*u,cy+12f*u),1.5f*u,1.5f*u,iconPaint);
+                canvas.drawRoundRect(new RectF(cx-2.5f*u,cy-6f*u,cx+3.5f*u,cy+12f*u),1.5f*u,1.5f*u,iconPaint);
+                canvas.drawRoundRect(new RectF(cx+6f*u,cy-13f*u,cx+12f*u,cy+12f*u),1.5f*u,1.5f*u,iconPaint);
             } else if ("style".equals(kind)) {
                 float[] heights = new float[]{10f, 19f, 14f, 22f};
                 for (int i = 0; i < heights.length; i++) {
