@@ -72,6 +72,7 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -1256,10 +1257,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         addHomeSectionTitle(page, "בשבילך", "");
         LinearLayout mixesRow = addHomeGridRow(page);
-        addHomeArtworkTile(mixesRow, "סופר מיקס", 0xff39265f, 0xff65418a,
-                getHomeMixPreview(false), new Runnable() { @Override public void run() { openSuperMix(); } });
-        addHomeArtworkTile(mixesRow, "הסגנון שלך", 0xff164b4c, 0xff24746f,
-                getHomeMixPreview(true), new Runnable() {
+        addHomeActionTile(mixesRow, "סופר מיקס", "", 0xff39265f, 0xff65418a,
+                new Runnable() { @Override public void run() { openSuperMix(); } });
+        addHomeActionTile(mixesRow, "הסגנון שלך", "", 0xff164b4c, 0xff24746f,
+                new Runnable() {
             @Override public void run() {
                 ArrayList<Song> songs = buildYourStyleSongs(true);
                 if (songs.size() == 0) {
@@ -1306,8 +1307,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout statisticsRow = addHomeGridRow(page);
         addHomeActionTile(statisticsRow, "סטטיסטיקות", "", 0xff183d63, 0xff286b9c,
                 new Runnable() { @Override public void run() { renderStatistics(); } });
-        addHomeArtworkTile(statisticsRow, "השירים המושמעים", 0xff3c315f, 0xff65518b,
-                getMostPlayedSongs(4), new Runnable() {
+        addHomeActionTile(statisticsRow, "השירים המושמעים", "", 0xff3c315f, 0xff65518b,
+                new Runnable() {
                     @Override public void run() {
                         ArrayList<Song> popularSongs = getMostPlayedSongs(50);
                         if (popularSongs.size() == 0) {
@@ -2164,17 +2165,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void addHomeActionTile(LinearLayout parent, String title, String subtitle,
                                    int startColor, int endColor, final Runnable action) {
-        addHomeActionTile(parent, title, subtitle, startColor, endColor, null, action);
-    }
-
-    private void addHomeArtworkTile(LinearLayout parent, String title, int startColor, int endColor,
-                                    ArrayList<Song> coverSongs, final Runnable action) {
-        addHomeActionTile(parent, title, "", startColor, endColor, coverSongs, action);
-    }
-
-    private void addHomeActionTile(LinearLayout parent, String title, String subtitle,
-                                   int startColor, int endColor, ArrayList<Song> coverSongs,
-                                   final Runnable action) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
@@ -2183,14 +2173,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         tile.setFocusable(true);
         tile.setClickable(true);
 
-        if (coverSongs != null && coverSongs.size() > 0) {
-            tile.addView(createHomeCoverMosaic(coverSongs),
-                    new LinearLayout.LayoutParams(dp(40), dp(40)));
-        } else {
-            HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
-            icon.setBackgroundDrawable(roundRect(0x2affffff, 10));
-            tile.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        }
+        HomeCategoryIcon icon = new HomeCategoryIcon(this, homeIconKind(title));
+        icon.setBackgroundDrawable(roundRect(0x2affffff, 10));
+        tile.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         TextView name = text(title, 13, 0xffffffff, true);
         name.setGravity(Gravity.CENTER);
@@ -2221,40 +2206,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(80), 1f);
         params.setMargins(dp(3), 0, dp(3), 0);
         parent.addView(tile, params);
-    }
-
-    private View createHomeCoverMosaic(ArrayList<Song> songs) {
-        LinearLayout mosaic = new LinearLayout(this);
-        mosaic.setOrientation(LinearLayout.HORIZONTAL);
-        mosaic.setGravity(Gravity.CENTER);
-        mosaic.setPadding(dp(1), dp(1), dp(1), dp(1));
-        mosaic.setBackgroundDrawable(roundRect(0x22ffffff, 8));
-        for (int columnIndex = 0; columnIndex < 2; columnIndex++) {
-            LinearLayout column = new LinearLayout(this);
-            column.setOrientation(LinearLayout.VERTICAL);
-            for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
-                int songIndex = columnIndex * 2 + rowIndex;
-                RoundImageView artwork = new RoundImageView(this);
-                artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                artwork.setImageResource(R.drawable.albumart_mp_unknown_new);
-                LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(dp(17), dp(17));
-                imageParams.setMargins(dp(1), dp(1), dp(1), dp(1));
-                column.addView(artwork, imageParams);
-                if (songs != null && songIndex < songs.size()) {
-                    loadThumbnailAsync(songs.get(songIndex), artwork);
-                }
-            }
-            mosaic.addView(column, new LinearLayout.LayoutParams(0, -1, 1f));
-        }
-        return mosaic;
-    }
-
-    private ArrayList<Song> getHomeMixPreview(boolean styleMix) {
-        ArrayList<Song> preview = styleMix ? buildYourStyleSongs(true) : getMostPlayedSongs(4);
-        if (preview.size() == 0) preview = getRecentlyPlayedSongs(4);
-        if (preview.size() == 0) preview = getRecentlyAddedSongs(4);
-        if (preview.size() > 4) return new ArrayList<Song>(preview.subList(0, 4));
-        return preview;
     }
 
     private void addHomeSongGrid(LinearLayout page, ArrayList<Song> songs) {
@@ -5494,7 +5445,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 return true;
             } catch (Exception error) {
                 firstError = error;
-                Log.w(TAG, "MediaStore URI source failed; trying local path for " + song.id, error);
+                Log.w(TAG, "MediaStore URI source failed; trying local file for " + song.id, error);
                 try { target.reset(); } catch (Exception ignored) { }
             }
         }
@@ -5505,8 +5456,23 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 return false;
             } catch (Exception error) {
                 if (firstError == null) firstError = error;
-                Log.w(TAG, "Local path source failed; trying MediaStore URI for " + song.id, error);
+                Log.w(TAG, "Local path source failed; trying file descriptor for " + song.id, error);
                 try { target.reset(); } catch (Exception ignored) { }
+            }
+
+            FileInputStream stream = null;
+            try {
+                stream = new FileInputStream(audioFile);
+                target.setDataSource(stream.getFD());
+                return false;
+            } catch (Exception error) {
+                if (firstError == null) firstError = error;
+                Log.w(TAG, "File descriptor source failed for " + song.id, error);
+                try { target.reset(); } catch (Exception ignored) { }
+            } finally {
+                if (stream != null) {
+                    try { stream.close(); } catch (IOException ignored) { }
+                }
             }
         }
 
@@ -5516,6 +5482,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 return true;
             } catch (Exception error) {
                 if (firstError == null) firstError = error;
+                Log.w(TAG, "Fallback MediaStore URI source failed for " + song.id, error);
                 try { target.reset(); } catch (Exception ignored) { }
             }
         }
@@ -6075,14 +6042,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             updateRemoteMetadata(null);
             updatePlayerButtons();
             if (showingNowPlaying) renderNowPlaying();
-            Toast.makeText(this, "לא נמצאו שירים נוספים שניתן לנגן ברשימה", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "לא נמצאו שירים נוספים שניתן לנגן ברשימה (שגיאה: "
+                    + reason + ")", Toast.LENGTH_LONG).show();
             return;
         }
 
         queueIndex = nextIndex;
         final int expectedGeneration = playbackGeneration;
-        Toast.makeText(this, "לא ניתן לנגן את " + (failed == null ? "השיר" : failed.title)
-                + " — מדלג לשיר הבא", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "לא ניתן לנגן את "
+                + (failed == null ? "השיר" : failed.title) + " (" + reason
+                + ") — מדלג לשיר הבא", Toast.LENGTH_LONG).show();
         final int expectedIndex = nextIndex;
         handler.postDelayed(new Runnable() {
             @Override public void run() {
