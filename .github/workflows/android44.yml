@@ -9,7 +9,7 @@ permissions:
 
 # Keep only the newest branch build active; releases and asset commits must not race.
 concurrency:
-  group: nagan-android44-v291-${{ github.ref }}
+  group: nagan-android44-v292-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,11 +70,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.9.1
+          tag_name: v2.9.2
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.9.1
+          name: נגן Android 4.4 – v2.9.2
           body: |
-            גרסה 2.9.1 – ניסיון גישה נוסף לקובצי שמע דרך FileDescriptor, הצגת סיבת שגיאת הניגון, והסרת קולאז׳י העטיפות הקטנים. שאר תכונות 2.9.0 נשמרו.
+            גרסה 2.9.2 – תיקון גישה לנגן לפני השלמת prepareAsync: חסימת קריאות getDuration/start/seek לפני onPrepared. שאר התכונות מגרסה 2.9.1 נשמרו.
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
@@ -90,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload v2.9.1 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+          gh release upload v2.9.2 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
 
       - name: Verify APK signature
         shell: bash
@@ -102,7 +102,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.9.1-signed-apk
+          name: nagan-android44-2.9.2-signed-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14

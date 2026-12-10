@@ -193,7 +193,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             switch (focusChange) {
                 case AudioManager.AUDIOFOCUS_GAIN:
                     audioFocusGranted = true;
-                    if (player != null) {
+                    if (player != null && playerPrepared) {
                         try { player.setVolume(1f, 1f); } catch (IllegalStateException ignored) { }
                     }
                     if (resumeAfterTransientFocusLoss && playerPrepared && player != null) {
@@ -594,9 +594,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void pauseForAudioFocusLoss() {
-        try { if (player != null && player.isPlaying()) player.pause(); }
+        try { if (player != null && playerPrepared && player.isPlaying()) player.pause(); }
         catch (IllegalStateException ignored) { }
-        try { if (nextPlayer != null && nextPlayer.isPlaying()) nextPlayer.pause(); }
+        try { if (nextPlayer != null && nextPlayerPrepared && nextPlayer.isPlaying()) nextPlayer.pause(); }
         catch (IllegalStateException ignored) { }
         updatePlayerButtons();
     }
@@ -4281,7 +4281,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             @Override public void onStartTrackingTouch(SeekBar bar) { userSeeking = true; }
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 userSeeking = false;
-                if (player != null) {
+                if (player != null && playerPrepared) {
                     cancelCrossfadeForSeek();
                     try { player.seekTo(bar.getProgress()); } catch (Exception ignored) { }
                 }
@@ -4491,7 +4491,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private void seekToAbsolute(int requestedPosition) {
-        if (player == null) return;
+        if (player == null || !playerPrepared) return;
         try {
             int duration = heldSeekDuration > 0 ? heldSeekDuration : player.getDuration();
             int target = Math.max(0, Math.min(duration, requestedPosition));
@@ -5618,7 +5618,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private boolean isMediaPlayerPlaying(MediaPlayer candidate) {
-        try { return candidate != null && candidate.isPlaying(); }
+        if (candidate == null) return false;
+        if (candidate == player && !playerPrepared) return false;
+        if (candidate == nextPlayer && !nextPlayerPrepared) return false;
+        try { return candidate.isPlaying(); }
         catch (IllegalStateException ignored) { return false; }
     }
 
@@ -6070,6 +6073,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             } else if (allSongs.size() > 0) startTrack(allSongs, 0);
             return;
         }
+        if (!playerPrepared) return;
         try {
             if (player.isPlaying()) {
                 updateListenTracker();
@@ -6086,18 +6090,24 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private boolean isPlaying() {
-        try { return player != null && player.isPlaying(); }
+        if (player == null || !playerPrepared) return false;
+        try { return player.isPlaying(); }
         catch (IllegalStateException error) { return false; }
     }
 
     private int safePosition() {
-        try { return player == null ? 0 : player.getCurrentPosition(); }
+        if (player == null || !playerPrepared) return 0;
+        try { return player.getCurrentPosition(); }
         catch (Exception error) { return 0; }
     }
 
     private int safeDuration() {
-        try { if (player != null) return Math.max(1, player.getDuration()); }
-        catch (Exception ignored) { }
+        // getDuration() is invalid in MediaPlayer's Initialized state and can
+        // move the player into Error. Use the indexed duration until onPrepared.
+        if (player != null && playerPrepared) {
+            try { return Math.max(1, player.getDuration()); }
+            catch (Exception ignored) { }
+        }
         return currentSong == null ? 1 : (int)Math.max(1L, Math.min(Integer.MAX_VALUE, currentSong.duration));
     }
 
