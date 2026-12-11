@@ -182,9 +182,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private Future<?> pendingArtworkTask;
     private Thread.UncaughtExceptionHandler previousCrashHandler;
     private boolean crashPromptScheduled = false;
-    private TextView queueButton;
     private View volumePopup;
-    private TextView volumeLevelText;
     private VolumeMeterView volumeMeter;
     private final Runnable hideVolumePopupRunnable = new Runnable() {
         @Override public void run() {
@@ -4005,13 +4003,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }catch(Exception error){Log.w(TAG,"Saved playback queue could not be restored",error);queue.clear();queueIndex=-1;forcedNextSongId=-1L;}
     }
 
-    private void updateQueueButton() {
-        if(queueButton==null)return;
-        int upcoming=queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);
-        queueButton.setText("תור ההשמעה  ·  "+upcoming);
-        queueButton.setTextColor(upcoming>0?COLOR_ACCENT:COLOR_SUB);
-    }
-
     private void updateQueueDialogViews(BaseAdapter adapter,TextView current,TextView empty,ListView list) {
         current.setText("מתנגן עכשיו: "+(currentSong==null?"אין שיר נבחר":displaySongTitle(currentSong.title)));
         int count=queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);
@@ -4021,38 +4012,66 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void showPlaybackQueue() {
         if(!showingNowPlaying)return;
-        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(8),dp(4),dp(8),dp(4));
-        final TextView current=text("",13,COLOR_SUB,false);current.setPadding(dp(8),dp(4),dp(8),dp(4));
+
+        final TextView current=text("",13,COLOR_SUB,false);
+        current.setPadding(dp(8),dp(4),dp(8),dp(4));
         panel.addView(current,new LinearLayout.LayoutParams(-1,dp(32)));
-        final TextView empty=text("אין שירים נוספים בתור",14,COLOR_SUB,false);empty.setGravity(Gravity.CENTER);
+
+        // Keep this action above the scrollable songs list, so it is always reachable.
+        final TextView clear=text("נקה את הבאים",13,COLOR_ACCENT,true);
+        clear.setGravity(Gravity.CENTER);
+        clear.setPadding(dp(12),dp(4),dp(12),dp(4));
+        clear.setFocusable(true);
+        clear.setClickable(true);
+        clear.setBackgroundDrawable(createRowSelector());
+        panel.addView(clear,new LinearLayout.LayoutParams(-1,dp(44)));
+
+        final TextView empty=text("אין שירים נוספים בתור",14,COLOR_SUB,false);
+        empty.setGravity(Gravity.CENTER);
         panel.addView(empty,new LinearLayout.LayoutParams(-1,dp(50)));
-        final ListView list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+
+        final ListView list=new ListView(this);
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
         final BaseAdapter adapter=new BaseAdapter(){
-            @Override public int getCount(){return queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);}
-            @Override public Object getItem(int position){return queue.get(queueIndex+1+position);}
-            @Override public long getItemId(int position){return ((Song)getItem(position)).id;}
+            @Override public int getCount(){
+                return queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);
+            }
+            @Override public Object getItem(int position){
+                return queue.get(queueIndex+1+position);
+            }
+            @Override public long getItemId(int position){
+                return ((Song)getItem(position)).id;
+            }
             @Override public View getView(int position,View convertView,ViewGroup parent){
-                LinearLayout row=new LinearLayout(MainActivity.this);row.setOrientation(LinearLayout.VERTICAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(12),dp(4),dp(12),dp(4));
-                row.setBackgroundDrawable(createRowSelector());Song song=(Song)getItem(position);
+                LinearLayout row=new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12),dp(4),dp(12),dp(4));
+                row.setBackgroundDrawable(createRowSelector());
+                Song song=(Song)getItem(position);
                 TextView title=text((position+1)+". "+displaySongTitle(song.title),14,COLOR_TEXT,true);
                 TextView subtitle=text(song.artist+"  •  "+song.album,11,COLOR_SUB,false);
                 row.addView(title,new LinearLayout.LayoutParams(-1,dp(24)));
                 row.addView(subtitle,new LinearLayout.LayoutParams(-1,dp(19)));
-                row.setFocusable(true);row.setClickable(true);return row;
+                row.setFocusable(true);
+                row.setClickable(true);
+                return row;
             }
         };
         list.setAdapter(adapter);
-        int listHeight=Math.min(dp(230),Math.max(dp(105),(int)(getResources().getDisplayMetrics().heightPixels*0.33f)));
+        int screenHeight=getResources().getDisplayMetrics().heightPixels;
+        int listHeight=Math.min(dp(210),Math.max(dp(80),(int)(screenHeight*0.28f)));
         panel.addView(list,new LinearLayout.LayoutParams(-1,listHeight));
-        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER);
-        TextView clear=text("נקה את הבאים",13,COLOR_ACCENT,true);clear.setGravity(Gravity.CENTER);
-        clear.setPadding(dp(14),dp(7),dp(14),dp(7));clear.setFocusable(true);clear.setClickable(true);
-        footer.addView(clear,new LinearLayout.LayoutParams(0,dp(40),1f));
-        panel.addView(footer,new LinearLayout.LayoutParams(-1,dp(42)));
-        final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("תור ההשמעה").setView(panel)
-                .setNegativeButton("סגור",null).create();
+
+        final AlertDialog dialog=new AlertDialog.Builder(this)
+                .setTitle("תור ההשמעה")
+                .setView(panel)
+                .setNegativeButton("סגור",null)
+                .create();
+
         list.setOnItemClickListener(new AdapterView.OnItemClickListener(){
             @Override public void onItemClick(AdapterView<?> parent,View view,int position,long id){
                 showQueueSongActions(position,dialog,adapter,current,empty,list);
@@ -4060,13 +4079,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         });
         list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener(){
             @Override public boolean onItemLongClick(AdapterView<?> parent,View view,int position,long id){
-                showQueueSongActions(position,dialog,adapter,current,empty,list);return true;
+                showQueueSongActions(position,dialog,adapter,current,empty,list);
+                return true;
             }
         });
         clear.setOnClickListener(new View.OnClickListener(){
-            @Override public void onClick(View v){clearUpcomingQueue();updateQueueDialogViews(adapter,current,empty,list);}
+            @Override public void onClick(View view){
+                clearUpcomingQueue();
+                updateQueueDialogViews(adapter,current,empty,list);
+            }
         });
-        dialog.show();updateQueueDialogViews(adapter,current,empty,list);list.requestFocus();
+
+        dialog.show();
+        updateQueueDialogViews(adapter,current,empty,list);
+        if(queueIndex>=0&&queue.size()>queueIndex+1)list.requestFocus();
+        else clear.requestFocus();
     }
 
     private void showQueueSongActions(final int position,final AlertDialog queueDialog,
@@ -4667,16 +4694,6 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         controls.addView(next, nextParams);
 
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
-
-        queueButton = text("תור ההשמעה", 12, COLOR_ACCENT, true);
-        queueButton.setGravity(Gravity.CENTER);
-        queueButton.setPadding(dp(8), dp(3), dp(8), dp(3));
-        queueButton.setFocusable(true);
-        queueButton.setClickable(true);
-        queueButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showPlaybackQueue(); }
-        });
-        content.addView(queueButton, new LinearLayout.LayoutParams(-1, dp(30)));
 
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
         FrameLayout playerFrame = new FrameLayout(this);
@@ -5447,17 +5464,24 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     private View createVolumePopup() {
-        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER);
-        panel.setPadding(dp(8),dp(8),dp(8),dp(8));panel.setBackgroundDrawable(roundRect(0xee292d35,22));
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setPadding(dp(8),dp(8),dp(8),dp(8));
+        panel.setBackgroundDrawable(roundRect(0xee292d35,22));
         if(Build.VERSION.SDK_INT>=21)panel.setElevation(dp(8));
-        TextView icon=text("♫",21,0xffffffff,true);icon.setGravity(Gravity.CENTER);
+        TextView icon=text("♫",21,0xffffffff,true);
+        icon.setGravity(Gravity.CENTER);
         panel.addView(icon,new LinearLayout.LayoutParams(-1,dp(32)));
         volumeMeter=new VolumeMeterView(this);
-        LinearLayout.LayoutParams meterParams=new LinearLayout.LayoutParams(dp(34),dp(86));
-        meterParams.topMargin=dp(5);meterParams.bottomMargin=dp(5);panel.addView(volumeMeter,meterParams);
-        volumeLevelText=text("0 / 0",11,0xffffffff,true);volumeLevelText.setGravity(Gravity.CENTER);
-        panel.addView(volumeLevelText,new LinearLayout.LayoutParams(-1,dp(22)));
-        panel.setVisibility(View.GONE);panel.setAlpha(0f);panel.setClickable(false);return panel;
+        LinearLayout.LayoutParams meterParams=new LinearLayout.LayoutParams(dp(20),dp(86));
+        meterParams.topMargin=dp(5);
+        meterParams.bottomMargin=dp(5);
+        panel.addView(volumeMeter,meterParams);
+        panel.setVisibility(View.GONE);
+        panel.setAlpha(0f);
+        panel.setClickable(false);
+        return panel;
     }
 
     private void adjustMediaVolume(boolean raise) {
@@ -5476,11 +5500,23 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private void showVolumePopup(int current,int max) {
         if(volumePopup==null)return;
         if(volumeMeter!=null)volumeMeter.setLevel(current,max);
-        if(volumeLevelText!=null)volumeLevelText.setText(current+" / "+max);
+
+        boolean alreadyVisible=volumePopup.getVisibility()==View.VISIBLE;
         handler.removeCallbacks(hideVolumePopupRunnable);
-        volumePopup.setVisibility(View.VISIBLE);volumePopup.setAlpha(1f);volumePopup.setTranslationX(dp(86));
-        volumePopup.animate().translationX(0f).alpha(1f).setDuration(180L).start();
-        handler.postDelayed(hideVolumePopupRunnable,1700L);
+        volumePopup.animate().cancel();
+
+        if(!alreadyVisible){
+            volumePopup.setVisibility(View.VISIBLE);
+            volumePopup.setAlpha(0f);
+            volumePopup.setTranslationX(dp(86));
+            volumePopup.animate().translationX(0f).alpha(1f).setDuration(180L).start();
+        }else{
+            // Do not replay the entrance animation for every repeated volume press.
+            // This also interrupts a hide animation if the user presses a key as it closes.
+            volumePopup.setAlpha(1f);
+            volumePopup.setTranslationX(0f);
+        }
+        handler.postDelayed(hideVolumePopupRunnable,1000L);
     }
 
 
@@ -7312,12 +7348,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         VolumeMeterView(Context context){super(context);}
         void setLevel(int value,int max){maximum=Math.max(1,max);level=Math.max(0,Math.min(maximum,value));invalidate();}
         @Override protected void onDraw(Canvas canvas){
-            super.onDraw(canvas);float cx=getWidth()/2f,top=dp(5),bottom=getHeight()-dp(5),width=dp(8);
+            super.onDraw(canvas);float cx=getWidth()/2f,top=dp(5),bottom=getHeight()-dp(5),width=dp(4);
             paint.setColor(0xff555b66);paint.setStyle(Paint.Style.FILL);
             canvas.drawRoundRect(new RectF(cx-width/2f,top,cx+width/2f,bottom),width,width,paint);
             float fillTop=bottom-(bottom-top)*(level/(float)maximum);paint.setColor(0xfff2f4f7);
             canvas.drawRoundRect(new RectF(cx-width/2f,fillTop,cx+width/2f,bottom),width,width,paint);
-            paint.setColor(0xffffffff);canvas.drawCircle(cx,fillTop,dp(6),paint);
+            paint.setColor(0xffffffff);canvas.drawCircle(cx,fillTop,dp(4),paint);
         }
     }
 
