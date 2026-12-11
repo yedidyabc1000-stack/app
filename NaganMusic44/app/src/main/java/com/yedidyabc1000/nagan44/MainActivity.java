@@ -80,6 +80,8 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Calendar;
@@ -129,6 +131,11 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final int REQUEST_IMPORT_PLAYLIST = 411;
     private static final int REQUEST_EXPORT_BACKUP = 412;
     private static final int REQUEST_IMPORT_BACKUP = 413;
+    private static final int REQUEST_EXPORT_CRASH_LOG = 414;
+    private static final String PLAYBACK_QUEUE_KEY = "playback_queue_v1";
+    private static final String PLAYBACK_QUEUE_INDEX_KEY = "playback_queue_index_v1";
+    private static final String PLAYBACK_FORCED_NEXT_KEY = "playback_forced_next_v1";
+    private static final String PLAYBACK_CROSSFADE_QUEUE_KEY = "playback_crossfade_queue_v1";
     private static final String LAST_SONG_ID_KEY = "last_song_id";
     private static final String RECENT_SONG_IDS_KEY = "recent_song_ids_v1";
     private static final long LONG_TRACK_RESUME_THRESHOLD_MS = 20L * 60L * 1000L;
@@ -173,6 +180,27 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private final ThreadPoolExecutor artworkExecutor = new ThreadPoolExecutor(1, 1,
             0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<Runnable>());
     private Future<?> pendingArtworkTask;
+    private Thread.UncaughtExceptionHandler previousCrashHandler;
+    private boolean crashPromptScheduled = false;
+    private TextView queueButton;
+    private View volumePopup;
+    private TextView volumeLevelText;
+    private VolumeMeterView volumeMeter;
+    private final Runnable hideVolumePopupRunnable = new Runnable() {
+        @Override public void run() {
+            if (volumePopup == null) return;
+            volumePopup.animate().translationX(dp(86)).alpha(0f).setDuration(180L)
+                    .withEndAction(new Runnable() {
+                        @Override public void run() {
+                            if (volumePopup != null) volumePopup.setVisibility(View.GONE);
+                        }
+                    }).start();
+        }
+    };
+    private volatile int scanAddedCount = 0;
+    private volatile int scanUpdatedCount = 0;
+    private volatile int scanRemovedCount = 0;
+    private volatile boolean lastScanWasFull = false;
     private volatile int artworkRequestToken = 0;
     private int playbackGeneration = 0;
     private final HashMap<Integer, ArrayList<Entry>> browserEntriesCache = new HashMap<Integer, ArrayList<Entry>>();
@@ -423,6 +451,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        installCrashReportHandler();
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -476,6 +505,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         } else {
             renderPermissionScreen();
         }
+        scheduleCrashReportPrompt();
     }
 
 
@@ -702,6 +732,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override protected void onPause() {
+        persistQueueState();
         if (player != null && playerPrepared) {
             if (isPlaying()) updateListenTracker();
             persistCurrentTrackListenDuration();
@@ -740,6 +771,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (requestCode == REQUEST_IMPORT_PLAYLIST) importPlaylistFile(data.getData());
             else if (requestCode == REQUEST_EXPORT_BACKUP) exportBackup(data.getData());
             else if (requestCode == REQUEST_IMPORT_BACKUP) importBackup(data.getData());
+            else if (requestCode == REQUEST_EXPORT_CRASH_LOG) exportCrashReport(data.getData());
         }
     }
 
@@ -765,36 +797,57 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void loadLibraryAsync() { loadLibraryAsync(true); }
 
-    private void loadLibraryAsync(final boolean showLoading) {
-        final int token = ++libraryLoadToken;
-        loading = true;
-        if (showLoading && allSongs.size() == 0) renderLoadingScreen();
-        Thread worker = new Thread(new Runnable() {
-            @Override public void run() {
-                final ArrayList<Song> loadedSongs = scanLibrary();
-                removeHiddenSongs(loadedSongs);
-                final String cacheJson = serializeLibraryCache(loadedSongs);
-                final HashMap<Integer, ArrayList<Entry>> preparedEntries = prepareBaseBrowserEntries(loadedSongs);
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (isFinishing() || token != libraryLoadToken) return;
+        private void loadLibraryAsync(final boolean showLoading) { loadLibraryAsync(showLoading,false); }
+
+    private void loadLibraryAsync(final boolean showLoading,final boolean forceFullScan) {
+        final int token=++libraryLoadToken;
+        final int previousCount=allSongs.size();
+        loading=true;
+        if(showLoading&&allSongs.size()==0)renderLoadingScreen();
+        Thread worker=new Thread(new Runnable(){
+            @Override public void run(){
+                final ArrayList<Song> loadedSongs;
+                final String cacheJson;
+                final HashMap<Integer,ArrayList<Entry>> preparedEntries;
+                try{
+                    loadedSongs=scanLibrary(forceFullScan);
+                    if(loadedSongs==null)throw new IOException("MediaStore scan was incomplete");
+                    removeHiddenSongs(loadedSongs);
+                    cacheJson=serializeLibraryCache(loadedSongs);
+                    preparedEntries=prepareBaseBrowserEntries(loadedSongs);
+                }catch(final Exception error){
+                    Log.e(TAG,"Library scan incomplete; preserving previous library",error);
+                    handler.post(new Runnable(){
+                        @Override public void run(){
+                            if(isFinishing()||token!=libraryLoadToken)return;
+                            loading=false;
+                            if(allSongs.size()>0)renderAfterLibraryLoad();
+                            Toast.makeText(MainActivity.this,"הסריקה לא הושלמה. הספרייה הקודמת נשמרה.",Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    return;
+                }
+                runOnUiThread(new Runnable(){
+                    @Override public void run(){
+                        if(isFinishing()||token!=libraryLoadToken)return;
                         reconcileLibrary(loadedSongs);
                         browserEntriesCache.putAll(preparedEntries);
-                        updateCachedLibraryCounts(preparedEntries, loadedSongs.size());
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                                .putString(LIBRARY_CACHE_KEY, cacheJson).apply();
-                        loading = false;
-                        renderAfterLibraryLoad();
-                        if (showLoading && loadedSongs.size() == 0) {
-                            Toast.makeText(MainActivity.this,
-                                    "לא נמצאו שירים במכשיר", Toast.LENGTH_LONG).show();
+                        updateCachedLibraryCounts(preparedEntries,loadedSongs.size());
+                        getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString(LIBRARY_CACHE_KEY,cacheJson).apply();
+                        loading=false;renderAfterLibraryLoad();
+                        if(showLoading&&previousCount==0&&loadedSongs.size()==0){
+                            Toast.makeText(MainActivity.this,"לא נמצאו שירים במכשיר",Toast.LENGTH_LONG).show();
+                        }else if(previousCount>0&&lastScanWasFull){
+                            Toast.makeText(MainActivity.this,"הסריקה המלאה הושלמה: "+loadedSongs.size()+" שירים",Toast.LENGTH_LONG).show();
+                        }else if(previousCount>0){
+                            Toast.makeText(MainActivity.this,"הספרייה עודכנה: נוספו "+scanAddedCount
+                                    +", שונו "+scanUpdatedCount+", הוסרו "+scanRemovedCount,Toast.LENGTH_LONG).show();
                         }
                     }
                 });
             }
-        }, "nagan-library-scan");
-        worker.setPriority(Thread.NORM_PRIORITY - 1);
-        worker.start();
+        },"nagan-library-scan");
+        worker.setPriority(Thread.NORM_PRIORITY-1);worker.start();
     }
 
     /** Read the last successful MediaStore snapshot so startup does not rescan every time. */
@@ -817,6 +870,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 song.albumId = item.optLong("albumId", -1L);
                 song.duration = item.optLong("duration", 0L);
                 song.dateAdded = item.optLong("dateAdded", 0L);
+                song.fileSize = item.optLong("fileSize", 0L);
+                song.fileModified = item.optLong("fileModified", 0L);
                 song.path = item.optString("path", "");
                 if (song.path.length() == 0) song.path = null;
                 song.displayName = item.optString("displayName", "");
@@ -856,6 +911,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 item.put("albumId", song.albumId);
                 item.put("duration", song.duration);
                 item.put("dateAdded", song.dateAdded);
+                item.put("fileSize", song.fileSize);
+                item.put("fileModified", song.fileModified);
                 item.put("path", song.path == null ? "" : song.path);
                 item.put("displayName", song.displayName == null ? "" : song.displayName);
                 item.put("albumArtPath", song.albumArtPath == null ? "" : song.albumArtPath);
@@ -923,106 +980,112 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         return value;
     }
 
-    private ArrayList<Song> scanLibrary() {
-        ArrayList<Song> songs = new ArrayList<Song>();
-        Cursor cursor = null;
-        // Artwork remains album-scoped, but Album Artist must be read from each
-        // individual audio file. The Albums.ARTIST field is not that tag.
-        HashMap<Long, String> artworkByAlbum = new HashMap<Long, String>();
-        HashMap<String, Boolean> visibleDirectoryCache = new HashMap<String, Boolean>();
-        Cursor albumsCursor = null;
-        try {
-            albumsCursor = getContentResolver().query(
-                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
-                    new String[]{MediaStore.Audio.Albums._ID, MediaStore.Audio.Albums.ALBUM_ART},
-                    null, null, null);
-            if (albumsCursor != null) {
-                int albumIdCol = albumsCursor.getColumnIndex(MediaStore.Audio.Albums._ID);
-                int artCol = albumsCursor.getColumnIndex(MediaStore.Audio.Albums.ALBUM_ART);
-                if (albumIdCol >= 0) {
-                    while (albumsCursor.moveToNext()) {
-                        long albumId = albumsCursor.getLong(albumIdCol);
-                        if (artCol >= 0) {
-                            String artPath = albumsCursor.getString(artCol);
-                            if (artPath != null && artPath.length() > 0) artworkByAlbum.put(albumId, artPath);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            // Album artwork is optional; continue loading the music library.
-        } finally {
-            if (albumsCursor != null) albumsCursor.close();
-        }
+        private ArrayList<Song> scanLibrary() { return scanLibrary(false); }
 
-        String[] projection = new String[]{
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.ALBUM_ID,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DATA,
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.Audio.Media.DATE_ADDED,
-                MediaStore.Audio.Media.IS_MUSIC
-        };
-        try {
-            String selection = MediaStore.Audio.Media.IS_MUSIC + "=1 AND "
-                    + MediaStore.Audio.Media.DATA + " NOT LIKE ? AND "
-                    + MediaStore.Audio.Media.DATA + " NOT LIKE ? AND "
-                    + MediaStore.MediaColumns.DISPLAY_NAME + " NOT LIKE ?";
-            String[] selectionArgs = new String[]{"%/.%/%", "%/.%", ".%"};
-            try {
-                cursor = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        projection, selection, selectionArgs, null);
-            } catch (Exception unsupportedSelection) {
-                // A few old OEM MediaStore providers reject compound DATA clauses.
-                // Fall back to the broad query; isVisibleAudioPath below remains the final filter.
-                Log.w(TAG, "MediaStore path selection unavailable; applying Java path filter", unsupportedSelection);
-                cursor = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        projection, MediaStore.Audio.Media.IS_MUSIC + "=1", null, null);
-            }
-            if (cursor != null) {
-                int idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
-                int titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
-                int artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
-                int albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
-                int albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
-                int durationCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
-                int pathCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
-                int displayNameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
-                int dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED);
-                if (idCol >= 0) {
-                    while (cursor.moveToNext()) {
-                        long id = cursor.getLong(idCol);
-                        Song song = new Song();
-                        song.id = id;
-                        song.title = titleCol >= 0 ? clean(cursor.getString(titleCol), "ללא שם") : "ללא שם";
-                        song.artist = artistCol >= 0 ? clean(cursor.getString(artistCol), "אמן לא ידוע") : "אמן לא ידוע";
-                        song.album = albumCol >= 0 ? clean(cursor.getString(albumCol), "אלבום לא ידוע") : "אלבום לא ידוע";
-                        song.albumId = albumIdCol >= 0 ? cursor.getLong(albumIdCol) : -1;
-                        song.duration = durationCol >= 0 ? cursor.getLong(durationCol) : 0;
-                        song.path = pathCol >= 0 ? cursor.getString(pathCol) : null;
-                        song.displayName = displayNameCol >= 0 ? cursor.getString(displayNameCol) : null;
-                        if (!isVisibleAudioPath(song.path, song.displayName, visibleDirectoryCache)) continue;
-                        song.dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
-                        song.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
-                        song.albumArtPath = artworkByAlbum.get(song.albumId);
-                        song.albumArtist = readAlbumArtistTag(song);
-                        songs.add(song);
-                    }
+    /** Reuses file metadata for unchanged tracks while still detecting additions and removals. */
+    private ArrayList<Song> scanLibrary(boolean forceFullScan) {
+        ArrayList<Song> songs=new ArrayList<Song>();
+        Cursor cursor=null;
+        HashMap<Long,String> artworkByAlbum=new HashMap<Long,String>();
+        HashMap<String,Boolean> visibleDirectoryCache=new HashMap<String,Boolean>();
+        HashMap<Long,Song> cachedById=new HashMap<Long,Song>();
+        if(!forceFullScan){
+            ArrayList<Song> cached=readLibraryCache();
+            for(Song old:cached)cachedById.put(old.id,old);
+        }
+        final HashSet<Long> seenCachedIds=new HashSet<Long>();
+        int added=0,updated=0,reused=0;
+        Cursor albumsCursor=null;
+        try{
+            albumsCursor=getContentResolver().query(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Audio.Albums._ID,MediaStore.Audio.Albums.ALBUM_ART},null,null,null);
+            if(albumsCursor!=null){
+                int idCol=albumsCursor.getColumnIndex(MediaStore.Audio.Albums._ID);
+                int artCol=albumsCursor.getColumnIndex(MediaStore.Audio.Albums.ALBUM_ART);
+                if(idCol>=0)while(albumsCursor.moveToNext()){
+                    long albumId=albumsCursor.getLong(idCol);
+                    if(artCol>=0){String art=albumsCursor.getString(artCol);if(art!=null&&art.length()>0)artworkByAlbum.put(albumId,art);}
                 }
             }
-        } catch (Exception ignored) {
-            // Return any songs found so far; the UI thread remains responsive.
-        } finally {
-            if (cursor != null) cursor.close();
-        }
-        Collections.sort(songs, new Comparator<Song>() {
-            @Override public int compare(Song a, Song b) { return STRING_SORT.compare(a.title, b.title); }
+        }catch(Exception error){Log.w(TAG,"Album artwork scan failed; continuing without artwork paths",error);}
+        finally{if(albumsCursor!=null)try{albumsCursor.close();}catch(Exception ignored){}}
+
+        String[] projection=new String[]{MediaStore.Audio.Media._ID,MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,MediaStore.Audio.Media.ALBUM,MediaStore.Audio.Media.ALBUM_ID,
+                MediaStore.Audio.Media.DURATION,MediaStore.Audio.Media.DATA,MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.Audio.Media.DATE_ADDED,MediaStore.Audio.Media.IS_MUSIC};
+        try{
+            String selection=MediaStore.Audio.Media.IS_MUSIC+"=1 AND "+MediaStore.Audio.Media.DATA+" NOT LIKE ? AND "
+                    +MediaStore.Audio.Media.DATA+" NOT LIKE ? AND "+MediaStore.MediaColumns.DISPLAY_NAME+" NOT LIKE ?";
+            String[] args=new String[]{"%/.%/%","%/.%",".%"};
+            try{
+                cursor=getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,projection,selection,args,null);
+            }catch(Exception unsupported){
+                Log.w(TAG,"MediaStore path selection unavailable; applying Java path filter",unsupported);
+                cursor=getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,projection,
+                        MediaStore.Audio.Media.IS_MUSIC+"=1",null,null);
+            }
+            if(cursor==null){Log.e(TAG,"MediaStore returned no cursor; keeping previous library");return null;}
+            int idCol=cursor.getColumnIndex(MediaStore.Audio.Media._ID);
+            int titleCol=cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
+            int artistCol=cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+            int albumCol=cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+            int albumIdCol=cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
+            int durationCol=cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
+            int pathCol=cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+            int displayCol=cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int dateCol=cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED);
+            if(idCol<0){Log.e(TAG,"MediaStore cursor is missing audio id");return null;}
+            while(cursor.moveToNext()){
+                long id=cursor.getLong(idCol);
+                Song song=new Song();song.id=id;
+                song.title=titleCol>=0?clean(cursor.getString(titleCol),"ללא שם"):"ללא שם";
+                song.artist=artistCol>=0?clean(cursor.getString(artistCol),"אמן לא ידוע"):"אמן לא ידוע";
+                song.album=albumCol>=0?clean(cursor.getString(albumCol),"אלבום לא ידוע"):"אלבום לא ידוע";
+                song.albumId=albumIdCol>=0?cursor.getLong(albumIdCol):-1;
+                song.duration=durationCol>=0?cursor.getLong(durationCol):0;
+                song.path=pathCol>=0?cursor.getString(pathCol):null;
+                song.displayName=displayCol>=0?cursor.getString(displayCol):null;
+                if(!isVisibleAudioPath(song.path,song.displayName,visibleDirectoryCache))continue;
+                song.dateAdded=dateCol>=0?cursor.getLong(dateCol):0;
+                song.uri=ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,id);
+                song.albumArtPath=artworkByAlbum.get(song.albumId);
+                File file=song.path==null?null:new File(song.path);
+                song.fileSize=file!=null&&file.isFile()?file.length():0L;
+                song.fileModified=file!=null&&file.isFile()?file.lastModified():0L;
+                Song previous=cachedById.get(id);
+                if(previous!=null)seenCachedIds.add(id);
+                boolean unchanged=!forceFullScan&&previous!=null&&samePath(previous.path,song.path)
+                        &&previous.fileSize==song.fileSize&&previous.fileModified==song.fileModified;
+                if(unchanged){
+                    song.albumArtist=previous.albumArtist;song.key=previous.key;song.bpm=previous.bpm;
+                    song.genre=previous.genre;song.moodTagsScanned=previous.moodTagsScanned;
+                    song.moodTagReaderVersion=previous.moodTagReaderVersion;reused++;
+                }else{
+                    if(previous==null)added++;else updated++;
+                    song.albumArtist=readAlbumArtistTag(song);
+                }
+                songs.add(song);
+            }
+        }catch(Exception error){
+            Log.e(TAG,"Music library scan failed; partial results will not replace saved library",error);
+            return null;
+        }finally{if(cursor!=null)try{cursor.close();}catch(Exception ignored){}}
+        int removed=0;
+        if(!forceFullScan)for(Long oldId:cachedById.keySet())if(!seenCachedIds.contains(oldId))removed++;
+        scanAddedCount=forceFullScan?0:added;scanUpdatedCount=forceFullScan?0:updated;
+        scanRemovedCount=forceFullScan?0:removed;lastScanWasFull=forceFullScan;
+        Collections.sort(songs,new Comparator<Song>(){
+            @Override public int compare(Song a,Song b){return STRING_SORT.compare(a.title,b.title);}
         });
+        Log.i(TAG,"Library scan completed: "+songs.size()+" tracks; metadata reused "+reused
+                +", new "+added+", changed "+updated+", removed "+removed);
         return songs;
+    }
+
+    private boolean samePath(String first,String second){
+        if(first==null)return second==null;
+        return second!=null&&first.equals(second);
     }
 
     /**
@@ -1159,6 +1222,15 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             if (updated != null) { if (i == queueIndex) newIndex = updatedQueue.size(); updatedQueue.add(updated); }
         }
         queue.clear(); queue.addAll(updatedQueue); queueIndex = currentSong == null ? -1 : newIndex;
+        if (queue.size() == 0 && allSongs.size() > 0) restoreQueueFromPreferences(byId);
+        else if (currentSong != null && queueIndex < 0) {
+            int currentIndex = -1;
+            for (int i = 0; i < queue.size(); i++) if (queue.get(i).id == currentSong.id) { currentIndex = i; break; }
+            if (currentIndex < 0) { queue.add(0, currentSong); currentIndex = 0; }
+            queueIndex = currentIndex;
+        }
+        if (forcedNextSongId >= 0L && !byId.containsKey(forcedNextSongId)) forcedNextSongId = -1L;
+        persistQueueState();
         if (playerPrepared) prepareNextPlayer();
         if (forcedNextSongId >= 0 && !byId.containsKey(forcedNextSongId)) forcedNextSongId = -1L;
         for (UserPlaylist playlist : customPlaylists) {
@@ -1364,6 +1436,90 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private void renderAfterLibraryLoad() {
         if (showingSettings) renderSettings(); else if (showingNowPlaying && currentSong != null) renderNowPlaying(); else renderBrowser();
     }
+    private File getLatestCrashReportFile() { return new File(getFilesDir(),"crash-report-1.txt"); }
+
+    private void installCrashReportHandler() {
+        previousCrashHandler=Thread.getDefaultUncaughtExceptionHandler();
+        final Thread.UncaughtExceptionHandler previous=previousCrashHandler;
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler(){
+            @Override public void uncaughtException(Thread thread,Throwable error){
+                try{
+                    File directory=getFilesDir();
+                    for(int i=4;i>=1;i--){
+                        File oldFile=new File(directory,"crash-report-"+i+".txt");
+                        if(i==4){if(oldFile.exists())oldFile.delete();}
+                        else if(oldFile.exists()){
+                            File next=new File(directory,"crash-report-"+(i+1)+".txt");
+                            if(next.exists())next.delete();oldFile.renameTo(next);
+                        }
+                    }
+                    StringWriter details=new StringWriter();PrintWriter writer=new PrintWriter(details);
+                    writer.println("NaganMusic44 crash report");
+                    writer.println("Time: "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(new java.util.Date()));
+                    writer.println("Android: "+Build.VERSION.RELEASE+" (API "+Build.VERSION.SDK_INT+")");
+                    writer.println("Device: "+Build.MANUFACTURER+" "+Build.MODEL);
+                    writer.println("Thread: "+(thread==null?"unknown":thread.getName()));writer.println();
+                    if(error!=null)error.printStackTrace(writer);writer.flush();
+                    FileOutputStream out=new FileOutputStream(getLatestCrashReportFile(),false);
+                    out.write(details.toString().getBytes("UTF-8"));out.flush();out.close();
+                }catch(Throwable loggingError){Log.e(TAG,"Could not save crash report",loggingError);}
+                if(previous!=null)previous.uncaughtException(thread,error);
+                else{android.os.Process.killProcess(android.os.Process.myPid());System.exit(2);}
+            }
+        });
+    }
+
+    private void scheduleCrashReportPrompt() {
+        if(crashPromptScheduled)return;crashPromptScheduled=true;
+        handler.postDelayed(new Runnable(){
+            @Override public void run(){
+                if(isFinishing())return;
+                File report=getLatestCrashReportFile();if(!report.exists()||report.length()==0L)return;
+                new AlertDialog.Builder(MainActivity.this).setTitle("הנגן נסגר בפעם הקודמת")
+                        .setMessage("נשמר דוח תקלה מקומי. אפשר לייצא אותו כדי לאתר את הסיבה.")
+                        .setPositiveButton("ייצא דוח",new DialogInterface.OnClickListener(){
+                            @Override public void onClick(DialogInterface dialog,int which){launchCrashReportExport();}
+                        }).setNegativeButton("אחר כך",null).show();
+            }
+        },1400L);
+    }
+
+    private void showCrashReportActions() {
+        final File report=getLatestCrashReportFile();
+        if(!report.exists()||report.length()==0L){Toast.makeText(this,"לא נשמר דוח קריסה במכשיר",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("דוח התקלה האחרון")
+                .setMessage("גודל הדוח: "+report.length()+" בתים. הדוח נשמר מקומית ואינו נשלח אוטומטית.")
+                .setPositiveButton("ייצא למחשב / קובץ",new DialogInterface.OnClickListener(){
+                    @Override public void onClick(DialogInterface dialog,int which){launchCrashReportExport();}
+                }).setNeutralButton("מחק דוח",new DialogInterface.OnClickListener(){
+                    @Override public void onClick(DialogInterface dialog,int which){
+                        for(int i=1;i<=4;i++){File item=new File(getFilesDir(),"crash-report-"+i+".txt");if(item.exists())item.delete();}
+                        Toast.makeText(MainActivity.this,"דוחות התקלה נמחקו",Toast.LENGTH_SHORT).show();
+                    }
+                }).setNegativeButton("סגור",null).show();
+    }
+
+    private void launchCrashReportExport() {
+        try{
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("text/plain");intent.putExtra(Intent.EXTRA_TITLE,"NaganMusic44-crash-report.txt");
+            startActivityForResult(intent,REQUEST_EXPORT_CRASH_LOG);
+        }catch(Exception error){Log.e(TAG,"Could not open crash report export picker",error);
+            Toast.makeText(this,"לא ניתן לפתוח חלון ייצוא",Toast.LENGTH_LONG).show();}
+    }
+
+    private void exportCrashReport(Uri destination) {
+        InputStream in=null;OutputStream out=null;
+        try{
+            in=new FileInputStream(getLatestCrashReportFile());out=getContentResolver().openOutputStream(destination);
+            if(out==null)throw new IOException("No output stream");
+            byte[] buffer=new byte[4096];int read;while((read=in.read(buffer))!=-1)out.write(buffer,0,read);
+            out.flush();Toast.makeText(this,"דוח התקלה יוצא בהצלחה",Toast.LENGTH_LONG).show();
+        }catch(Exception error){Log.e(TAG,"Crash report export failed",error);
+            Toast.makeText(this,"ייצוא דוח התקלה נכשל",Toast.LENGTH_LONG).show();}
+        finally{if(in!=null)try{in.close();}catch(IOException ignored){}if(out!=null)try{out.close();}catch(IOException ignored){}}
+    }
+
     private void renderSettings() {
         showingSettings = true;
         showingStatistics = false;
@@ -1390,15 +1546,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         addSettingsActionRow(page, "דירוג אמנים",
                 "דירוג נפרד לפי תגית Artist",
                 new Runnable() { @Override public void run() { startQuickArtistRating(); } });
-        addSettingsActionRow(page, "סריקה מחדש של הספרייה",
-                "עדכון רשימת השירים ותגיות הקבצים",
-                new Runnable() { @Override public void run() { loadLibraryAsync(); } });
+        addSettingsActionRow(page, "סריקה מהירה של הספרייה",
+                "זיהוי שירים חדשים, שינויים ומחיקות בלי לקרוא מחדש את כל התגיות",
+                new Runnable() { @Override public void run() { loadLibraryAsync(true, false); } });
+        addSettingsActionRow(page, "סריקה מלאה של הספרייה",
+                "בנייה מחדש של נתוני הספרייה וקריאת כל התגיות",
+                new Runnable() { @Override public void run() { loadLibraryAsync(true, true); } });
         addSettingsActionRow(page, "ייצוא גיבוי",
                 "דירוגים, היסטוריית השמעות, פלייליסטים והגדרות",
                 new Runnable() { @Override public void run() { launchBackupExport(); } });
         addSettingsActionRow(page, "ייבוא גיבוי",
                 "שחזור נתוני הנגן מקובץ גיבוי",
                 new Runnable() { @Override public void run() { launchBackupImport(); } });
+        addSettingsActionRow(page, "דוח תקלה אחרון",
+                "הצגת פרטי הקריסה האחרונה וייצוא הדוח",
+                new Runnable() { @Override public void run() { showCrashReportActions(); } });
         scroll.addView(page);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         miniPlayer = createMiniPlayer();
@@ -1713,7 +1875,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private byte[] createBackupBytes() throws Exception {
         JSONObject backup = new JSONObject();
         backup.put("format", "nagan44-backup");
-        backup.put("formatVersion", 1);
+        backup.put("formatVersion", 2);
+        backup.put("appVersion", "2.10.0");
         backup.put("createdAt", System.currentTimeMillis());
         JSONObject values = new JSONObject();
         Map<String, ?> all = getSharedPreferences(PREFS, MODE_PRIVATE).getAll();
@@ -1791,11 +1954,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             int read;
-            while ((read = in.read(buffer)) != -1) bytes.write(buffer, 0, read);
+            int total = 0;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > 8 * 1024 * 1024) throw new IOException("Backup is too large");
+                bytes.write(buffer, 0, read);
+            }
             JSONObject backup = new JSONObject(new String(bytes.toByteArray(), "UTF-8"));
             if (!"nagan44-backup".equals(backup.optString("format", "")))
                 throw new JSONException("This is not a NaganMusic44 backup");
-            if (backup.optInt("formatVersion", 1) > 1)
+            if (backup.optInt("formatVersion", 1) > 2)
                 throw new JSONException("Backup version is newer");
             JSONObject values = backup.getJSONObject("preferences");
             HashMap<String, Object> restored = new HashMap<String, Object>();
@@ -1863,8 +2031,12 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     editor.putStringSet(key, set);
                 }
             }
-            editor.apply();
+            if (!editor.commit()) throw new IOException("Could not safely save restored preferences");
 
+            playerPrepared = false;
+            currentTrackUnpersistedMs = 0L;
+            currentTrackListenMs = 0L;
+            releasePlayer();
             currentSong = null;
             queue.clear();
             queueIndex = -1;
@@ -3779,6 +3951,155 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         updatePlayerButtons();
     }
 
+    private void persistQueueState() {
+        if(queue.size()==0)return;
+        JSONArray items=new JSONArray();
+        for(Song song:queue){
+            if(song==null)continue;
+            JSONObject item=new JSONObject();
+            try{item.put("id",song.id);item.put("path",song.path==null?"":song.path);
+                item.put("title",song.title==null?"":song.title);item.put("artist",song.artist==null?"":song.artist);
+                item.put("album",song.album==null?"":song.album);item.put("duration",song.duration);items.put(item);}
+            catch(JSONException error){Log.w(TAG,"Could not save queue item",error);}
+        }
+        getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString(PLAYBACK_QUEUE_KEY,items.toString())
+                .putInt(PLAYBACK_QUEUE_INDEX_KEY,queueIndex).putLong(PLAYBACK_FORCED_NEXT_KEY,forcedNextSongId)
+                .putBoolean(PLAYBACK_CROSSFADE_QUEUE_KEY,crossfadeEnabledForQueue).apply();
+    }
+
+    private void restoreQueueFromPreferences(Map<Long,Song> byId) {
+        android.content.SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
+        String raw=prefs.getString(PLAYBACK_QUEUE_KEY,"");
+        if(raw==null||raw.length()==0)return;
+        try{
+            JSONArray items=new JSONArray(raw);ArrayList<Song> restored=new ArrayList<Song>();
+            for(int i=0;i<items.length();i++){
+                JSONObject item=items.optJSONObject(i);if(item==null)continue;
+                long id=item.optLong("id",-1L);Song match=id<0L?null:byId.get(id);
+                String path=item.optString("path","");
+                if(match==null&&path.length()>0)for(Song candidate:allSongs)if(path.equals(candidate.path)){match=candidate;break;}
+                if(match==null){
+                    String title=item.optString("title",""),artist=item.optString("artist",""),album=item.optString("album","");
+                    long duration=item.optLong("duration",0L);
+                    for(Song candidate:allSongs)if(title.equals(candidate.title)&&artist.equals(candidate.artist)
+                            &&album.equals(candidate.album)&&(duration<=0L||Math.abs(candidate.duration-duration)<=2000L)){match=candidate;break;}
+                }
+                if(match!=null)restored.add(match);
+            }
+            if(restored.size()==0)return;
+            queue.clear();queue.addAll(restored);
+            int requested=prefs.getInt(PLAYBACK_QUEUE_INDEX_KEY,0);
+            if(currentSong!=null){
+                int matchIndex=-1;for(int i=0;i<queue.size();i++)if(queue.get(i).id==currentSong.id){matchIndex=i;break;}
+                if(matchIndex>=0)requested=matchIndex;else{queue.add(0,currentSong);requested=0;}
+            }
+            queueIndex=Math.max(0,Math.min(queue.size()-1,requested));currentSong=queue.get(queueIndex);
+            forcedNextSongId=prefs.getLong(PLAYBACK_FORCED_NEXT_KEY,-1L);
+            boolean found=false;for(Song song:queue)if(song.id==forcedNextSongId){found=true;break;}
+            if(!found)forcedNextSongId=-1L;
+            crossfadeEnabledForQueue=prefs.getBoolean(PLAYBACK_CROSSFADE_QUEUE_KEY,false);
+            getSharedPreferences(PREFS,MODE_PRIVATE).edit().putLong(LAST_SONG_ID_KEY,currentSong.id).apply();
+        }catch(Exception error){Log.w(TAG,"Saved playback queue could not be restored",error);queue.clear();queueIndex=-1;forcedNextSongId=-1L;}
+    }
+
+    private void updateQueueButton() {
+        if(queueButton==null)return;
+        int upcoming=queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);
+        queueButton.setText("תור ההשמעה  ·  "+upcoming);
+        queueButton.setTextColor(upcoming>0?COLOR_ACCENT:COLOR_SUB);
+    }
+
+    private void updateQueueDialogViews(BaseAdapter adapter,TextView current,TextView empty,ListView list) {
+        current.setText("מתנגן עכשיו: "+(currentSong==null?"אין שיר נבחר":displaySongTitle(currentSong.title)));
+        int count=queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);
+        empty.setVisibility(count==0?View.VISIBLE:View.GONE);list.setVisibility(count==0?View.GONE:View.VISIBLE);
+        if(adapter!=null)adapter.notifyDataSetChanged();
+    }
+
+    private void showPlaybackQueue() {
+        if(!showingNowPlaying)return;
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(8),dp(4),dp(8),dp(4));
+        final TextView current=text("",13,COLOR_SUB,false);current.setPadding(dp(8),dp(4),dp(8),dp(4));
+        panel.addView(current,new LinearLayout.LayoutParams(-1,dp(32)));
+        final TextView empty=text("אין שירים נוספים בתור",14,COLOR_SUB,false);empty.setGravity(Gravity.CENTER);
+        panel.addView(empty,new LinearLayout.LayoutParams(-1,dp(50)));
+        final ListView list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        final BaseAdapter adapter=new BaseAdapter(){
+            @Override public int getCount(){return queueIndex<0?0:Math.max(0,queue.size()-queueIndex-1);}
+            @Override public Object getItem(int position){return queue.get(queueIndex+1+position);}
+            @Override public long getItemId(int position){return ((Song)getItem(position)).id;}
+            @Override public View getView(int position,View convertView,ViewGroup parent){
+                LinearLayout row=new LinearLayout(MainActivity.this);row.setOrientation(LinearLayout.VERTICAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(12),dp(4),dp(12),dp(4));
+                row.setBackgroundDrawable(createRowSelector());Song song=(Song)getItem(position);
+                TextView title=text((position+1)+". "+displaySongTitle(song.title),14,COLOR_TEXT,true);
+                TextView subtitle=text(song.artist+"  •  "+song.album,11,COLOR_SUB,false);
+                row.addView(title,new LinearLayout.LayoutParams(-1,dp(24)));
+                row.addView(subtitle,new LinearLayout.LayoutParams(-1,dp(19)));
+                row.setFocusable(true);row.setClickable(true);return row;
+            }
+        };
+        list.setAdapter(adapter);
+        int listHeight=Math.min(dp(230),Math.max(dp(105),(int)(getResources().getDisplayMetrics().heightPixels*0.33f)));
+        panel.addView(list,new LinearLayout.LayoutParams(-1,listHeight));
+        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER);
+        TextView clear=text("נקה את הבאים",13,COLOR_ACCENT,true);clear.setGravity(Gravity.CENTER);
+        clear.setPadding(dp(14),dp(7),dp(14),dp(7));clear.setFocusable(true);clear.setClickable(true);
+        footer.addView(clear,new LinearLayout.LayoutParams(0,dp(40),1f));
+        panel.addView(footer,new LinearLayout.LayoutParams(-1,dp(42)));
+        final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("תור ההשמעה").setView(panel)
+                .setNegativeButton("סגור",null).create();
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener(){
+            @Override public void onItemClick(AdapterView<?> parent,View view,int position,long id){
+                showQueueSongActions(position,dialog,adapter,current,empty,list);
+            }
+        });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener(){
+            @Override public boolean onItemLongClick(AdapterView<?> parent,View view,int position,long id){
+                showQueueSongActions(position,dialog,adapter,current,empty,list);return true;
+            }
+        });
+        clear.setOnClickListener(new View.OnClickListener(){
+            @Override public void onClick(View v){clearUpcomingQueue();updateQueueDialogViews(adapter,current,empty,list);}
+        });
+        dialog.show();updateQueueDialogViews(adapter,current,empty,list);list.requestFocus();
+    }
+
+    private void showQueueSongActions(final int position,final AlertDialog queueDialog,
+            final BaseAdapter adapter,final TextView current,final TextView empty,final ListView list) {
+        final int actualIndex=queueIndex+1+position;
+        if(actualIndex<=queueIndex||actualIndex>=queue.size())return;
+        final Song selected=queue.get(actualIndex);
+        final String[] actions=new String[]{"נגן עכשיו","נגן הבא","העבר למעלה","העבר למטה","הסר מהתור"};
+        new AlertDialog.Builder(this).setTitle(displaySongTitle(selected.title))
+                .setItems(actions,new DialogInterface.OnClickListener(){
+                    @Override public void onClick(DialogInterface menu,int which){
+                        if(which==0){
+                            queueIndex=actualIndex;forcedNextSongId=-1L;cancelPreloadedPlayer();
+                            persistQueueState();startCurrentTrack();queueDialog.dismiss();return;
+                        }
+                        if(which==1){moveQueueItem(actualIndex,queueIndex+1);forcedNextSongId=selected.id;}
+                        else if(which==2){if(actualIndex>queueIndex+1)moveQueueItem(actualIndex,actualIndex-1);forcedNextSongId=-1L;}
+                        else if(which==3){if(actualIndex<queue.size()-1)moveQueueItem(actualIndex,actualIndex+1);forcedNextSongId=-1L;}
+                        else if(which==4){queue.remove(actualIndex);if(forcedNextSongId==selected.id)forcedNextSongId=-1L;}
+                        cancelPreloadedPlayer();persistQueueState();if(playerPrepared)prepareNextPlayer();
+                        updatePlayerButtons();updateQueueDialogViews(adapter,current,empty,list);
+                    }
+                }).show();
+    }
+
+    private void moveQueueItem(int from,int to) {
+        if(from<=queueIndex||from>=queue.size()||to<=queueIndex||to>=queue.size())return;
+        Song item=queue.remove(from);int target=Math.max(queueIndex+1,Math.min(queue.size(),to));queue.add(target,item);
+    }
+
+    private void clearUpcomingQueue() {
+        if(queueIndex<0||queueIndex>=queue.size())return;
+        while(queue.size()>queueIndex+1)queue.remove(queue.size()-1);
+        forcedNextSongId=-1L;cancelPreloadedPlayer();persistQueueState();updatePlayerButtons();
+    }
+
     private void playAfterCurrent(Song song) {
         if (song == null) return;
         if (currentSong == null || queueIndex < 0 || queue.size() == 0) {
@@ -3787,6 +4108,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         int insertAt = Math.min(queue.size(), queueIndex + 1);
         queue.add(insertAt, song);
         forcedNextSongId = song.id;
+        persistQueueState();
         cancelPreloadedPlayer();
         prepareNextPlayer();
         Toast.makeText(this, "השיר נוסף אחרי השיר הנוכחי", Toast.LENGTH_SHORT).show();
@@ -4343,8 +4665,25 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
         content.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
 
+        queueButton = text("תור ההשמעה", 12, COLOR_ACCENT, true);
+        queueButton.setGravity(Gravity.CENTER);
+        queueButton.setPadding(dp(8), dp(3), dp(8), dp(3));
+        queueButton.setFocusable(true);
+        queueButton.setClickable(true);
+        queueButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showPlaybackQueue(); }
+        });
+        content.addView(queueButton, new LinearLayout.LayoutParams(-1, dp(30)));
+
         nowPlayingRoot.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
-        setMainContentView(nowPlayingRoot);
+        FrameLayout playerFrame = new FrameLayout(this);
+        playerFrame.addView(nowPlayingRoot, new FrameLayout.LayoutParams(-1, -1));
+        volumePopup = createVolumePopup();
+        FrameLayout.LayoutParams volumeParams = new FrameLayout.LayoutParams(dp(76), dp(174),
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        volumeParams.rightMargin = dp(8);
+        playerFrame.addView(volumePopup, volumeParams);
+        setMainContentView(playerFrame);
         animateScreenEntrance(nowPlayingRoot);
         loadArtworkAsync(currentSong, nowArt);
         updatePlayerButtons();
@@ -5104,6 +5443,44 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         updateMiniPlayerText();
     }
 
+    private View createVolumePopup() {
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER);
+        panel.setPadding(dp(8),dp(8),dp(8),dp(8));panel.setBackgroundDrawable(roundRect(0xee292d35,22));
+        if(Build.VERSION.SDK_INT>=21)panel.setElevation(dp(8));
+        TextView icon=text("♫",21,0xffffffff,true);icon.setGravity(Gravity.CENTER);
+        panel.addView(icon,new LinearLayout.LayoutParams(-1,dp(32)));
+        volumeMeter=new VolumeMeterView(this);
+        LinearLayout.LayoutParams meterParams=new LinearLayout.LayoutParams(dp(34),dp(86));
+        meterParams.topMargin=dp(5);meterParams.bottomMargin=dp(5);panel.addView(volumeMeter,meterParams);
+        volumeLevelText=text("0 / 0",11,0xffffffff,true);volumeLevelText.setGravity(Gravity.CENTER);
+        panel.addView(volumeLevelText,new LinearLayout.LayoutParams(-1,dp(22)));
+        panel.setVisibility(View.GONE);panel.setAlpha(0f);panel.setClickable(false);return panel;
+    }
+
+    private void adjustMediaVolume(boolean raise) {
+        AudioManager manager=audioManager;
+        if(manager==null)manager=(AudioManager)getSystemService(AUDIO_SERVICE);
+        if(manager==null)return;
+        try{
+            int max=manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int current=manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int next=Math.max(0,Math.min(max,current+(raise?1:-1)));
+            if(next!=current)manager.setStreamVolume(AudioManager.STREAM_MUSIC,next,0);
+            showVolumePopup(next,max);
+        }catch(RuntimeException error){Log.w(TAG,"Could not adjust media stream volume",error);}
+    }
+
+    private void showVolumePopup(int current,int max) {
+        if(volumePopup==null)return;
+        if(volumeMeter!=null)volumeMeter.setLevel(current,max);
+        if(volumeLevelText!=null)volumeLevelText.setText(current+" / "+max);
+        handler.removeCallbacks(hideVolumePopupRunnable);
+        volumePopup.setVisibility(View.VISIBLE);volumePopup.setAlpha(1f);volumePopup.setTranslationX(dp(86));
+        volumePopup.animate().translationX(0f).alpha(1f).setDuration(180L).start();
+        handler.postDelayed(hideVolumePopupRunnable,1700L);
+    }
+
+
     private void readMoodTags(Song song) {
         if (song == null) return;
         MoodTagData data = readMoodTags(song.path);
@@ -5524,6 +5901,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             queueIndex = index;
         }
         failedTrackIds.clear();
+        persistQueueState();
         startCurrentTrack();
     }
 
@@ -5531,6 +5909,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         if (queueIndex < 0 || queueIndex >= queue.size()) return;
         releasePlayer();
         currentSong = queue.get(queueIndex);
+        persistQueueState();
         markSongRecentlyPlayed(currentSong);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(LAST_SONG_ID_KEY, currentSong.id).apply();
         lastResumeSaveRealtime = 0L;
@@ -5763,6 +6142,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         activeTrackUsesUri = nextTrackUsesUri;
         playbackFallbackAttempted = false;
         queueIndex = promotedIndex;
+        persistQueueState();
         updateRemoteMetadata(null);
         if (forcedNextSongId == promotedSong.id) forcedNextSongId = -1L;
         playerPrepared = true;
@@ -6067,7 +6447,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     private void togglePlayback() {
         if (player == null) {
-            if (currentSong != null) {
+            if (queue.size() > 0 && queueIndex >= 0 && queueIndex < queue.size()) {
+                startCurrentTrack();
+            } else if (currentSong != null) {
                 int restoreIndex = -1; for (int i = 0; i < allSongs.size(); i++) if (allSongs.get(i).id == currentSong.id) { restoreIndex = i; break; }
                 if (restoreIndex >= 0) startTrack(allSongs, restoreIndex); else if (queueIndex >= 0) startCurrentTrack();
             } else if (allSongs.size() > 0) startTrack(allSongs, 0);
@@ -6387,6 +6769,10 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (showingNowPlaying && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) adjustMediaVolume(code == KeyEvent.KEYCODE_DPAD_UP);
+            return true;
+        }
         if (ratingModeActive && (code == KeyEvent.KEYCODE_SOFT_LEFT || code == KeyEvent.KEYCODE_MENU)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 exitQuickRatingMode(false);
@@ -6405,6 +6791,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     softLeftKeyConsumed = true;
                     if (showingStatistics) { showingStatistics = false; statisticsScrollView = null; renderBrowser(); }
                     else if (showingSettings) { showingSettings = false; renderBrowser(); }
+                    else if (showingNowPlaying) showPlaybackQueue();
                     else if (!showingNowPlaying && detailLevel == 0) renderSettings();
                     else if (!showingNowPlaying && activeTab == TAB_PLAYLISTS && detailLevel == 1) {
                         new AlertDialog.Builder(this).setTitle("פלייליסטים")
@@ -6491,6 +6878,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     }
 
     @Override protected void onDestroy() {
+        persistQueueState();
+        handler.removeCallbacks(hideVolumePopupRunnable);
         if (player != null && playerPrepared && isPlaying()) updateListenTracker();
         persistCurrentTrackListenDuration();
         libraryLoadToken++;
@@ -6914,6 +7303,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         }
     }
 
+    private class VolumeMeterView extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int level=0,maximum=1;
+        VolumeMeterView(Context context){super(context);}
+        void setLevel(int value,int max){maximum=Math.max(1,max);level=Math.max(0,Math.min(maximum,value));invalidate();}
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);float cx=getWidth()/2f,top=dp(5),bottom=getHeight()-dp(5),width=dp(8);
+            paint.setColor(0xff555b66);paint.setStyle(Paint.Style.FILL);
+            canvas.drawRoundRect(new RectF(cx-width/2f,top,cx+width/2f,bottom),width,width,paint);
+            float fillTop=bottom-(bottom-top)*(level/(float)maximum);paint.setColor(0xfff2f4f7);
+            canvas.drawRoundRect(new RectF(cx-width/2f,fillTop,cx+width/2f,bottom),width,width,paint);
+            paint.setColor(0xffffffff);canvas.drawCircle(cx,fillTop,dp(6),paint);
+        }
+    }
+
     private class RoundImageView extends ImageView {
         private final Path clipPath = new Path();
         private final RectF imageBounds = new RectF();
@@ -6992,6 +7396,8 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         long albumId;
         long duration;
         long dateAdded;
+        long fileSize;
+        long fileModified;
         String title;
         String artist;
         String album;

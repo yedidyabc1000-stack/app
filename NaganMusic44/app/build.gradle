@@ -10,8 +10,8 @@ android {
         applicationId 'com.yedidyabc1000.nagan44'
         minSdk 19
         targetSdk 28
-        versionCode 57
-        versionName '2.9.2'
+        versionCode 58
+        versionName '2.10.0'
     }
 
     compileOptions {
