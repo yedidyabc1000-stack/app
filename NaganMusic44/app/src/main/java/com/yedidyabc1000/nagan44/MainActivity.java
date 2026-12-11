@@ -73,6 +73,10 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileInputStream;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -156,6 +160,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
     private static final String NIGHT_MODE_KEY = "night_mode_enabled";
     private static final String GREEN_THEME_INITIALIZED_KEY = "green_dark_theme_initialized_v1";
     private static final String LIBRARY_CACHE_KEY = "library_cache_v4";
+    private static final String LIBRARY_CACHE_FILE_NAME = "library-cache-v1.bin";
+    private static final int LIBRARY_CACHE_FILE_MAGIC = 0x4e47434c;
+    private static final int LIBRARY_CACHE_FILE_VERSION = 1;
     private static final String LIBRARY_SONG_COUNT_KEY = "library_song_count";
     private static final String LIBRARY_ARTIST_COUNT_KEY = "library_artist_count";
     private static final String LIBRARY_ALBUM_COUNT_KEY = "library_album_count";
@@ -808,13 +815,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         Thread worker=new Thread(new Runnable(){
             @Override public void run(){
                 final ArrayList<Song> loadedSongs;
-                final String cacheJson;
                 final HashMap<Integer,ArrayList<Entry>> preparedEntries;
                 try{
                     loadedSongs=scanLibrary(forceFullScan);
                     if(loadedSongs==null)throw new IOException("MediaStore scan was incomplete");
                     removeHiddenSongs(loadedSongs);
-                    cacheJson=serializeLibraryCache(loadedSongs);
+                    try {
+                        writeLibraryCacheFile(loadedSongs);
+                    } catch (IOException cacheError) {
+                        Log.w(TAG, "Could not save the streamed music-library cache", cacheError);
+                    }
                     preparedEntries=prepareBaseBrowserEntries(loadedSongs);
                 }catch(final Exception error){
                     Log.e(TAG,"Library scan incomplete; preserving previous library",error);
@@ -834,13 +844,13 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                         reconcileLibrary(loadedSongs);
                         browserEntriesCache.putAll(preparedEntries);
                         updateCachedLibraryCounts(preparedEntries,loadedSongs.size());
-                        getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString(LIBRARY_CACHE_KEY,cacheJson).apply();
                         loading=false;renderAfterLibraryLoad();
                         if(showLoading&&previousCount==0&&loadedSongs.size()==0){
                             Toast.makeText(MainActivity.this,"לא נמצאו שירים במכשיר",Toast.LENGTH_LONG).show();
                         }else if(previousCount>0&&lastScanWasFull){
                             Toast.makeText(MainActivity.this,"הסריקה המלאה הושלמה: "+loadedSongs.size()+" שירים",Toast.LENGTH_LONG).show();
-                        }else if(previousCount>0){
+                        }else if(previousCount>0
+                                &&(scanAddedCount>0||scanUpdatedCount>0||scanRemovedCount>0)){
                             Toast.makeText(MainActivity.this,"הספרייה עודכנה: נוספו "+scanAddedCount
                                     +", שונו "+scanUpdatedCount+", הוסרו "+scanRemovedCount,Toast.LENGTH_LONG).show();
                         }
@@ -851,10 +861,17 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         worker.setPriority(Thread.NORM_PRIORITY-1);worker.start();
     }
 
-    /** Read the last successful MediaStore snapshot so startup does not rescan every time. */
+    /** Read the last successful MediaStore snapshot without loading a large JSON tree. */
     private ArrayList<Song> readLibraryCache() {
+        ArrayList<Song> fileCache = readLibraryCacheFile();
+        android.content.SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (fileCache != null) {
+            if (preferences.contains(LIBRARY_CACHE_KEY)) preferences.edit().remove(LIBRARY_CACHE_KEY).apply();
+            return fileCache;
+        }
+        // One-time migration path for caches created by older versions.
         ArrayList<Song> songs = new ArrayList<Song>();
-        String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(LIBRARY_CACHE_KEY, "");
+        String saved = preferences.getString(LIBRARY_CACHE_KEY, "");
         if (saved == null || saved.length() == 0) return songs;
         try {
             JSONArray array = new JSONArray(saved);
@@ -873,62 +890,147 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 song.dateAdded = item.optLong("dateAdded", 0L);
                 song.fileSize = item.optLong("fileSize", 0L);
                 song.fileModified = item.optLong("fileModified", 0L);
-                song.path = item.optString("path", "");
-                if (song.path.length() == 0) song.path = null;
-                song.displayName = item.optString("displayName", "");
-                if (song.displayName.length() == 0) song.displayName = null;
-                song.albumArtPath = item.optString("albumArtPath", "");
-                if (song.albumArtPath.length() == 0) song.albumArtPath = null;
-                song.albumArtist = item.optString("albumArtist", "");
-                if (song.albumArtist.length() == 0) song.albumArtist = null;
-                song.key = item.optString("musicKey", "");
-                if (song.key.length() == 0) song.key = null;
+                song.path = emptyToNull(item.optString("path", ""));
+                song.displayName = emptyToNull(item.optString("displayName", ""));
+                song.albumArtPath = emptyToNull(item.optString("albumArtPath", ""));
+                song.albumArtist = emptyToNull(item.optString("albumArtist", ""));
+                song.key = emptyToNull(item.optString("musicKey", ""));
                 song.bpm = item.optInt("bpm", 0);
-                song.genre = item.optString("genre", "");
-                if (song.genre.length() == 0) song.genre = null;
+                song.genre = emptyToNull(item.optString("genre", ""));
                 song.moodTagsScanned = item.optBoolean("moodTagsScanned", false);
                 song.moodTagReaderVersion = item.optInt("moodTagReaderVersion", 0);
                 song.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
                 songs.add(song);
             }
+            if (songs.size() > 0) {
+                try {
+                    writeLibraryCacheFile(songs);
+                    preferences.edit().remove(LIBRARY_CACHE_KEY).apply();
+                } catch (IOException migrationError) {
+                    Log.w(TAG, "Could not migrate the old music-library cache", migrationError);
+                }
+            }
         } catch (Exception error) {
             Log.w(TAG, "Ignoring invalid music-library cache", error);
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(LIBRARY_CACHE_KEY).apply();
+            preferences.edit().remove(LIBRARY_CACHE_KEY).apply();
+            songs.clear();
+        } catch (OutOfMemoryError memoryError) {
+            Log.e(TAG, "Legacy music-library cache exceeded available memory; rebuilding it", memoryError);
+            preferences.edit().remove(LIBRARY_CACHE_KEY).apply();
             songs.clear();
         }
         return songs;
     }
 
-    /** Convert scan results to a compact cache string on the worker thread. */
-    private String serializeLibraryCache(ArrayList<Song> songs) {
-        JSONArray array = new JSONArray();
-        for (Song song : songs) {
-            JSONObject item = new JSONObject();
+    private String emptyToNull(String value) {
+        return value == null || value.length() == 0 ? null : value;
+    }
+
+    private File getLibraryCacheFile() {
+        return new File(getFilesDir(), LIBRARY_CACHE_FILE_NAME);
+    }
+
+    private ArrayList<Song> readLibraryCacheFile() {
+        File file = getLibraryCacheFile();
+        if (!file.isFile() || file.length() <= 0L) return null;
+        ArrayList<Song> songs = new ArrayList<Song>();
+        try {
+            DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(file)));
             try {
-                item.put("id", song.id);
-                item.put("title", song.title);
-                item.put("artist", song.artist);
-                item.put("album", song.album);
-                item.put("albumId", song.albumId);
-                item.put("duration", song.duration);
-                item.put("dateAdded", song.dateAdded);
-                item.put("fileSize", song.fileSize);
-                item.put("fileModified", song.fileModified);
-                item.put("path", song.path == null ? "" : song.path);
-                item.put("displayName", song.displayName == null ? "" : song.displayName);
-                item.put("albumArtPath", song.albumArtPath == null ? "" : song.albumArtPath);
-                item.put("albumArtist", song.albumArtist == null ? "" : song.albumArtist);
-                item.put("musicKey", song.key == null ? "" : song.key);
-                item.put("bpm", song.bpm);
-                item.put("genre", song.genre == null ? "" : song.genre);
-                item.put("moodTagsScanned", song.moodTagsScanned);
-                item.put("moodTagReaderVersion", song.moodTagReaderVersion);
-                array.put(item);
-            } catch (JSONException error) {
-                Log.w(TAG, "Could not cache one music item", error);
+                if (input.readInt() != LIBRARY_CACHE_FILE_MAGIC
+                        || input.readInt() != LIBRARY_CACHE_FILE_VERSION) {
+                    throw new IOException("Unsupported music-library cache format");
+                }
+                int count = input.readInt();
+                if (count < 0 || count > 250000) throw new IOException("Invalid cached track count: " + count);
+                for (int i = 0; i < count; i++) {
+                    Song song = new Song();
+                    song.id = input.readLong();
+                    song.title = input.readUTF();
+                    song.artist = input.readUTF();
+                    song.album = input.readUTF();
+                    song.albumId = input.readLong();
+                    song.duration = input.readLong();
+                    song.dateAdded = input.readLong();
+                    song.fileSize = input.readLong();
+                    song.fileModified = input.readLong();
+                    song.path = emptyToNull(input.readUTF());
+                    song.displayName = emptyToNull(input.readUTF());
+                    song.albumArtPath = emptyToNull(input.readUTF());
+                    song.albumArtist = emptyToNull(input.readUTF());
+                    song.key = emptyToNull(input.readUTF());
+                    song.bpm = input.readInt();
+                    song.genre = emptyToNull(input.readUTF());
+                    song.moodTagsScanned = input.readBoolean();
+                    song.moodTagReaderVersion = input.readInt();
+                    song.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id);
+                    songs.add(song);
+                }
+                if (input.read() != -1) Log.w(TAG, "Ignoring trailing bytes in music-library cache");
+            } finally {
+                try { input.close(); } catch (IOException ignored) { }
             }
+            return songs;
+        } catch (Exception error) {
+            Log.w(TAG, "Music-library file cache is invalid; it will be rebuilt", error);
+            try { file.delete(); } catch (Exception ignored) { }
+            return null;
         }
-        return array.toString();
+    }
+
+    private void writeLibraryCacheString(DataOutputStream output, String value) throws IOException {
+        output.writeUTF(value == null ? "" : value);
+    }
+
+    /** Stream the library cache to disk without allocating a second full-size JSON object. */
+    private void writeLibraryCacheFile(ArrayList<Song> songs) throws IOException {
+        File target = getLibraryCacheFile();
+        File temporary = new File(getFilesDir(), LIBRARY_CACHE_FILE_NAME + ".tmp");
+        File backup = new File(getFilesDir(), LIBRARY_CACHE_FILE_NAME + ".bak");
+        if (temporary.exists()) temporary.delete();
+        if (backup.exists()) backup.delete();
+        DataOutputStream output = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(temporary)));
+        try {
+            output.writeInt(LIBRARY_CACHE_FILE_MAGIC);
+            output.writeInt(LIBRARY_CACHE_FILE_VERSION);
+            output.writeInt(songs == null ? 0 : songs.size());
+            if (songs != null) {
+                for (Song song : songs) {
+                    output.writeLong(song.id);
+                    writeLibraryCacheString(output, song.title);
+                    writeLibraryCacheString(output, song.artist);
+                    writeLibraryCacheString(output, song.album);
+                    output.writeLong(song.albumId);
+                    output.writeLong(song.duration);
+                    output.writeLong(song.dateAdded);
+                    output.writeLong(song.fileSize);
+                    output.writeLong(song.fileModified);
+                    writeLibraryCacheString(output, song.path);
+                    writeLibraryCacheString(output, song.displayName);
+                    writeLibraryCacheString(output, song.albumArtPath);
+                    writeLibraryCacheString(output, song.albumArtist);
+                    writeLibraryCacheString(output, song.key);
+                    output.writeInt(song.bpm);
+                    writeLibraryCacheString(output, song.genre);
+                    output.writeBoolean(song.moodTagsScanned);
+                    output.writeInt(song.moodTagReaderVersion);
+                }
+            }
+            output.flush();
+        } finally {
+            try { output.close(); } catch (IOException ignored) { }
+        }
+        boolean hadPrevious = target.exists();
+        if (hadPrevious && !target.renameTo(backup)) {
+            temporary.delete();
+            throw new IOException("Could not preserve the previous music-library cache");
+        }
+        if (!temporary.renameTo(target)) {
+            if (hadPrevious) backup.renameTo(target);
+            temporary.delete();
+            throw new IOException("Could not replace the music-library cache file");
+        }
+        if (backup.exists()) backup.delete();
     }
 
     private void renderLoadingScreen() {
@@ -2113,16 +2215,16 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 getWindow().getDecorView().setSystemUiVisibility(visibility);
             }
         }else if(Build.VERSION.SDK_INT>=19){
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+            View decor = getWindow().getDecorView();
+            int visibility = decor.getSystemUiVisibility();
+            visibility &= ~(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            decor.setSystemUiVisibility(visibility);
         }
     }
 
     private void setMainContentView(View content) {
-        if(content!=null && Build.VERSION.SDK_INT>=19 && Build.VERSION.SDK_INT<21){
-            content.setFitsSystemWindows(true);
-        }
+        // Keep all app content below the system status bar on KitKat.
         super.setContentView(content);
     }
 

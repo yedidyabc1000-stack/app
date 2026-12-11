@@ -70,11 +70,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.10.2
+          tag_name: v2.10.3
           target_commitish: ${{ github.ref_name }}
-          name: נגן Android 4.4 – v2.10.2
+          name: נגן Android 4.4 – v2.10.3
           body: |
-            גרסה 2.10.2 – חלונית עוצמה צרה וללא מספרים, נשארת פתוחה שנייה אחרי שינוי העוצמה האחרון; תור השמעה עם כפתור ניקוי קבוע בראש הרשימה; הסרת כיתוב התור ממסך הנגן.
+            גרסה 2.10.3 – מטמון ספרייה בינארי בכתיבה זורמת לצמצום שימוש בזיכרון, הודעת סריקה רק כשיש שינויים, ותיקון חפיפה עם פס המערכת ב־Android 4.4.
           files: |
             releases/NaganMusic44-Android44.apk
             releases/NaganMusic44-source.zip
@@ -90,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload v2.10.2 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
+          gh release upload v2.10.3 releases/NaganMusic44-Android44.apk releases/NaganMusic44-source.zip --clobber
 
       - name: Verify APK signature
         shell: bash
@@ -102,7 +102,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: nagan-android44-2.10.2-signed-apk
+          name: nagan-android44-2.10.3-signed-apk
           path: releases/NaganMusic44-Android44.apk
           if-no-files-found: error
           retention-days: 14
