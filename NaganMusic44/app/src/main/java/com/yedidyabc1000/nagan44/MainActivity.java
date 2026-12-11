@@ -482,7 +482,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
             // Render the home shell immediately; cached library parsing happens off the UI thread.
             loading = true;
             renderBrowser();
-            final int startupToken = ++libraryLoadToken;
+            final int startupToken = nextLibraryLoadToken();
             Thread cacheWorker = new Thread(new Runnable() {
                 @Override public void run() {
                     final ArrayList<Song> cachedSongs = readLibraryCache();
@@ -490,7 +490,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                             ? new HashMap<Integer, ArrayList<Entry>>() : prepareBaseBrowserEntries(cachedSongs);
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            if (isFinishing() || startupToken != libraryLoadToken) return;
+                            if (isFinishing() || !isCurrentLibraryLoad(startupToken)) return;
                             if (cachedSongs.size() > 0) {
                                 reconcileLibrary(cachedSongs);
                                 browserEntriesCache.putAll(preparedEntries);
@@ -801,14 +801,27 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
      * several seconds to answer MediaStore queries, especially on large SD cards.
      * Keeping this work off the main thread prevents the blank-screen/ANR issue.
      */
+    private final Object libraryCacheLock = new Object();
     private int libraryLoadToken = 0;
+
+    private int nextLibraryLoadToken() {
+        synchronized (libraryCacheLock) { return ++libraryLoadToken; }
+    }
+
+    private boolean isCurrentLibraryLoad(int token) {
+        synchronized (libraryCacheLock) { return token == libraryLoadToken; }
+    }
+
+    private void invalidateLibraryLoadToken() {
+        synchronized (libraryCacheLock) { libraryLoadToken++; }
+    }
 
     private void loadLibraryAsync() { loadLibraryAsync(true); }
 
         private void loadLibraryAsync(final boolean showLoading) { loadLibraryAsync(showLoading,false); }
 
     private void loadLibraryAsync(final boolean showLoading,final boolean forceFullScan) {
-        final int token=++libraryLoadToken;
+        final int token=nextLibraryLoadToken();
         final int previousCount=allSongs.size();
         loading=true;
         if(showLoading&&allSongs.size()==0)renderLoadingScreen();
@@ -820,17 +833,21 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                     loadedSongs=scanLibrary(forceFullScan);
                     if(loadedSongs==null)throw new IOException("MediaStore scan was incomplete");
                     removeHiddenSongs(loadedSongs);
-                    try {
-                        writeLibraryCacheFile(loadedSongs);
-                    } catch (IOException cacheError) {
-                        Log.w(TAG, "Could not save the streamed music-library cache", cacheError);
+                    synchronized (libraryCacheLock) {
+                        if (token == libraryLoadToken) {
+                            try {
+                                writeLibraryCacheFile(loadedSongs);
+                            } catch (IOException cacheError) {
+                                Log.w(TAG, "Could not save the streamed music-library cache", cacheError);
+                            }
+                        }
                     }
                     preparedEntries=prepareBaseBrowserEntries(loadedSongs);
                 }catch(final Exception error){
                     Log.e(TAG,"Library scan incomplete; preserving previous library",error);
                     handler.post(new Runnable(){
                         @Override public void run(){
-                            if(isFinishing()||token!=libraryLoadToken)return;
+                            if(isFinishing()||!isCurrentLibraryLoad(token))return;
                             loading=false;
                             if(allSongs.size()>0)renderAfterLibraryLoad();
                             Toast.makeText(MainActivity.this,"הסריקה לא הושלמה. הספרייה הקודמת נשמרה.",Toast.LENGTH_LONG).show();
@@ -840,7 +857,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                 }
                 runOnUiThread(new Runnable(){
                     @Override public void run(){
-                        if(isFinishing()||token!=libraryLoadToken)return;
+                        if(isFinishing()||!isCurrentLibraryLoad(token))return;
                         reconcileLibrary(loadedSongs);
                         browserEntriesCache.putAll(preparedEntries);
                         updateCachedLibraryCounts(preparedEntries,loadedSongs.size());
@@ -7023,7 +7040,7 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
         handler.removeCallbacks(hideVolumePopupRunnable);
         if (player != null && playerPrepared && isPlaying()) updateListenTracker();
         persistCurrentTrackListenDuration();
-        libraryLoadToken++;
+        invalidateLibraryLoadToken();
         tabLoadToken++;
         seekDirection=0; handler.removeCallbacks(heldSeekRunnable);
         unregisterMediaObserver(); handler.removeCallbacks(scanChangedMedia);
