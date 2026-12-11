@@ -492,6 +492,9 @@ public class MainActivity extends Activity implements MediaPlayer.OnPreparedList
                                 updateCachedLibraryCounts(preparedEntries, cachedSongs.size());
                                 loading = false;
                                 renderAfterLibraryLoad();
+                                // Show the cached library immediately, then reconcile changes
+                                // made while the app was closed without rereading unchanged tags.
+                                loadLibraryAsync(false, false);
                             } else {
                                 // Keep the home screen visible while the first full scan runs.
                                 loadLibraryAsync(false);
